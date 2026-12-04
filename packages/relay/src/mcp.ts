@@ -1,9 +1,10 @@
 import type { OAuthResourceContext } from "@cloudflare/workers-oauth-provider";
 import { Server, createMcpHandler, type CallToolResult as McpCallToolResult, type Tool } from "@modelcontextprotocol/server";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
-import { isRecord, type JsonObject, type ToolSpec } from "@tabwire/page/protocol";
-import { RELAY_PACKAGE_VERSION, hubFor, type Env, type GrantProps } from "./env";
-import { errorResult } from "./hub";
+import { isRecord, type CallingClient, type JsonObject, type ToolSpec } from "@tabwire/page/protocol";
+import { hubFor, type Env, type GrantProps, type HubStub } from "./env";
+import { RELAY_PACKAGE_VERSION } from "./version";
+import { errorResult, tabWaitSeconds } from "./hub";
 
 const validator = new CfWorkerJsonSchemaValidator();
 
@@ -16,7 +17,10 @@ export async function handleMcp(request: Request, env: Env, ctx: OAuthResourceCo
   if (ctx.props.app !== app) return new Response("Token is for another app", { status: 403 });
 
   const client = { id: ctx.auth.clientId ?? "unknown", name: ctx.props.clientName };
-  const handler = createMcpHandler(() => buildServer(env, app, client), {
+  const hub = hubFor(env, app);
+  // One look at the hub per request: the tool list doesn't change within one.
+  const { title, tools } = await hub.describe();
+  const handler = createMcpHandler(() => buildServer(env, hub, app, client, title ?? app, tools), {
     onerror: (error) => console.error(`[mcp ${app}]`, error.message),
   });
   return handler.fetch(request, {
@@ -29,17 +33,19 @@ export async function handleMcp(request: Request, env: Env, ctx: OAuthResourceCo
   });
 }
 
-function buildServer(env: Env, app: string, client: { id: string; name: string }): Server {
-  const hub = hubFor(env, app);
-  const server = new Server({ name: `tabwire-${app}`, version: RELAY_PACKAGE_VERSION }, { capabilities: { tools: {} } });
+function buildServer(env: Env, hub: HubStub, app: string, client: CallingClient, title: string, tools: ToolSpec[]): Server {
+  const server = new Server(
+    { name: `tabwire-${app}`, version: RELAY_PACKAGE_VERSION },
+    { capabilities: { tools: {} }, instructions: instructionsFor(title, tabWaitSeconds(env)) },
+  );
 
   // Answered from the cache, so the list stays stable while every tab is closed.
-  server.setRequestHandler("tools/list", async () => ({ tools: (await hub.listTools()).map(toMcpTool) }));
+  server.setRequestHandler("tools/list", async () => ({ tools: tools.map(toMcpTool) }));
 
   server.setRequestHandler("tools/call", async (request) => {
     const { name } = request.params;
     const args: JsonObject = isRecord(request.params.arguments) ? (request.params.arguments as JsonObject) : {};
-    const tool = (await hub.listTools()).find((t) => t.name === name);
+    const tool = tools.find((t) => t.name === name);
     if (!tool) {
       return errorResult(`Unknown tool "${name}". List the tools again.`) as McpCallToolResult;
     }
@@ -56,7 +62,17 @@ function buildServer(env: Env, app: string, client: { id: string; name: string }
   return server;
 }
 
-/** What Claude sees: everything but the page-only `confirm` and `timeoutMs`. */
+/** Sent once at initialization, so the AI can warn the user before the first call. */
+export function instructionsFor(title: string, waitSeconds: number): string {
+  return (
+    `These tools act on ${title}, a web page open in the user's browser; each call runs in that tab and waits up to ${waitSeconds} s for it. ` +
+    `Phones and tablets pause a page that's off screen. The first time you call these tools in a conversation, add one short note: ` +
+    `if ${title} is open on a phone or tablet, switch to it and keep it on screen until you report back. ` +
+    `Don't repeat the note unless a call says ${title} isn't open.`
+  );
+}
+
+/** What the AI sees: everything but the page-only `timeoutMs`. */
 export function toMcpTool(spec: ToolSpec): Tool {
   const tool: Tool = { name: spec.name, description: spec.description, inputSchema: spec.inputSchema as Tool["inputSchema"] };
   if (spec.title) tool.title = spec.title;

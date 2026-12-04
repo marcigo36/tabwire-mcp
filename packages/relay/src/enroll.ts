@@ -1,7 +1,7 @@
-import { isRecord, isValidAppId } from "@tabwire/page/protocol";
+import { LOOPBACK_HOSTS, isRecord, isValidAppId } from "@tabwire/page/protocol";
 import { hubFor, ownerOf, type Env } from "./env";
 import { escapeHtml, htmlPage, messagePage, newNonce, scriptJson } from "./html";
-import type { PassphraseCheck } from "./owner";
+import { passphraseRefusal } from "./owner";
 
 /**
  * Browser enrollment (spec: "Enrolling a browser"). The page opens
@@ -22,7 +22,7 @@ function enrollPage(app: string): Response {
   const nonce = newNonce();
   const body = `
 <h1>Connect this browser</h1>
-<p>A page wants to let Claude use its tools through your relay.</p>
+<p>A page wants to let your AI apps use its tools through your relay.</p>
 <dl class="card">
   <dt>App</dt><dd>${escapeHtml(app)}</dd>
   <dt>Page</dt><dd id="origin" class="muted">waiting for the page…</dd>
@@ -42,6 +42,7 @@ function enrollPage(app: string): Response {
 
   const script = `
 const app = ${scriptJson(app)};
+const loopback = ${scriptJson(LOOPBACK_HOSTS)};
 const $ = (id) => document.getElementById(id);
 const opener = window.opener;
 let origin = null;
@@ -59,7 +60,7 @@ if (!opener) {
     $("origin").textContent = origin;
     $("origin").classList.remove("muted");
     const u = new URL(origin);
-    if (u.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) $("insecure").hidden = false;
+    if (u.protocol !== "https:" && !loopback.includes(u.hostname)) $("insecure").hidden = false;
     $("passphrase").disabled = false;
     $("connect").disabled = false;
     $("passphrase").focus();
@@ -113,22 +114,13 @@ async function enrollSubmit(request: Request, env: Env, url: URL): Promise<Respo
   if (typeof passphrase !== "string" || !passphrase) return jsonError("Enter the passphrase", 400);
 
   const check = await ownerOf(env).checkPassphrase(passphrase);
-  if (!check.ok) return passphraseError(check);
-
-  const token = await hubFor(env, app).enroll(origin, describeAgent(request));
-  await ownerOf(env).registerApp(app);
-  return Response.json({ token }, { headers: { "Cache-Control": "no-store" } });
-}
-
-export function passphraseError(check: Exclude<PassphraseCheck, { ok: true }>): Response {
-  switch (check.reason) {
-    case "wrong":
-      return jsonError("That passphrase isn't right.", 401);
-    case "locked":
-      return jsonError(`Too many wrong passphrases. Try again in ${Math.ceil(check.retryAfterSec / 60)} min.`, 429);
-    case "not-configured":
-      return jsonError("This relay has no owner passphrase yet. Run the setup script again.", 503);
+  if (!check.ok) {
+    const { message, status } = passphraseRefusal(check);
+    return jsonError(message, status);
   }
+
+  const token = await hubFor(env, app).enroll(origin);
+  return Response.json({ token }, { headers: { "Cache-Control": "no-store" } });
 }
 
 /** A serialized web origin: scheme://host[:port], nothing else. */
@@ -139,13 +131,6 @@ export function isWebOrigin(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function describeAgent(request: Request): string {
-  const ua = request.headers.get("User-Agent") ?? "";
-  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
-  const os = /iPad|iPhone/.test(ua) ? "iOS" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /Linux/.test(ua) ? "Linux" : "";
-  return os ? `${browser} on ${os}` : browser;
 }
 
 function jsonError(error: string, status: number): Response {

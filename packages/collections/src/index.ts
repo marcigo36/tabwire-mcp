@@ -1,10 +1,10 @@
 import { Validator, type Schema } from "@cfworker/json-schema";
-import type { CallToolResult, JsonObject, Tabwire } from "@tabwire/page";
+import { MAX_RESULT_CHARS, type CallToolResult, type JsonObject, type Tabwire } from "@tabwire/page";
 import { PatchError, applyPatch, deepClone, readPatch } from "./patch";
-import { MAX_STRING_BYTES, fieldSizes, largeStringPaths, omitLargeStrings, project, touchesAny } from "./size";
+import { MAX_STRING_CHARS, fieldSizes, largeStringPaths, omitLargeStrings, project, touchesAny } from "./size";
 
 export { applyPatch, readPatch, PatchError, type PatchOperation } from "./patch";
-export { MAX_STRING_BYTES } from "./size";
+export { MAX_STRING_CHARS } from "./size";
 
 export type FieldError = string | { path: string; message: string };
 
@@ -18,7 +18,7 @@ export interface CollectionOptions<Item, Summary = unknown> {
   name: string;
   /** Plural for the list tool. Defaults to `name + "s"`. */
   plural?: string;
-  /** Guidance for Claude about these items, added to every tool description. */
+  /** Guidance for the AI about these items, added to every tool description. */
   description?: string;
   /** JSON Schema (2020-12) of one item. Patched and created items are checked against it. */
   schema: JsonObject;
@@ -39,20 +39,27 @@ const HISTORY_PER_ITEM = 20;
 const UNDO_DEPTH = 50;
 
 interface UndoEntry {
+  /** The collection that made the change. */
+  owner: symbol;
   /** Undo this change; resolves to the tool result. */
   undo: () => Promise<CallToolResult>;
 }
 
-/** One undo stack per page, shared by every collection, so one undo tool serves them all. */
-const undoStacks = new WeakMap<Tabwire, UndoEntry[]>();
+interface SharedUndo {
+  stack: UndoEntry[];
+  /** Collections using it; the undo tool goes away with the last one. */
+  users: number;
+  removeTool: () => void;
+}
 
-function undoStackFor(tw: Tabwire): UndoEntry[] {
-  let stack = undoStacks.get(tw);
-  if (!stack) {
-    const created: UndoEntry[] = [];
-    stack = created;
-    undoStacks.set(tw, stack);
-    tw.registerTool({
+/** One undo stack per page, shared by every collection, so one undo tool serves them all. */
+const sharedUndo = new WeakMap<Tabwire, SharedUndo>();
+
+function joinUndo(tw: Tabwire, owner: symbol): { stack: UndoEntry[]; leave: () => void } {
+  let shared = sharedUndo.get(tw);
+  if (!shared) {
+    const stack: UndoEntry[] = [];
+    const removeTool = tw.registerTool({
       name: "undo_last_change",
       title: "Undo last change",
       description:
@@ -60,13 +67,26 @@ function undoStackFor(tw: Tabwire): UndoEntry[] {
       inputSchema: { type: "object", properties: {} },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       execute: async () => {
-        const entry = created.pop();
+        const entry = stack.pop();
         if (!entry) return text("There is nothing to undo.", { undone: false });
         return entry.undo();
       },
     });
+    shared = { stack, users: 0, removeTool };
+    sharedUndo.set(tw, shared);
   }
-  return stack;
+  const joined = shared;
+  joined.users++;
+  return {
+    stack: joined.stack,
+    leave: () => {
+      // This collection's changes can't be undone once its tools are gone.
+      for (let i = joined.stack.length - 1; i >= 0; i--) if (joined.stack[i]!.owner === owner) joined.stack.splice(i, 1);
+      if (--joined.users > 0) return;
+      joined.removeTool();
+      sharedUndo.delete(tw);
+    },
+  };
 }
 
 /**
@@ -83,7 +103,8 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
   const history = new Map<string, Item[]>();
   /** The version each item had after this helper last wrote it; undo refuses if it changed since. */
   const lastWritten = new Map<string, string | undefined>();
-  const undoStack = undoStackFor(tw);
+  const owner = Symbol(name);
+  const undo = joinUndo(tw, owner);
 
   const versionOf = async (id: string, item?: Item | null): Promise<string | undefined> => {
     if (options.version) return (await options.version(id)) ?? undefined;
@@ -107,9 +128,9 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
     history.set(id, versions);
   };
 
-  const pushUndo = (entry: UndoEntry) => {
-    undoStack.push(entry);
-    if (undoStack.length > UNDO_DEPTH) undoStack.shift();
+  const pushUndo = (run: UndoEntry["undo"]) => {
+    undo.stack.push({ owner, undo: run });
+    if (undo.stack.length > UNDO_DEPTH) undo.stack.shift();
   };
 
   const removers: Array<() => void> = [];
@@ -119,13 +140,22 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
       name: `list_${plural}`,
       title: `List ${plural}`,
       description: `List every ${name} as a short summary with its id. Use get_${name} for the full item.${guidance}`,
-      inputSchema: { type: "object", properties: {} },
+      inputSchema: {
+        type: "object",
+        properties: { offset: { type: "integer", minimum: 0, description: "Skip this many, to continue a long list" } },
+      },
       annotations: { readOnlyHint: true },
-      execute: async () => {
-        const items = await options.list();
-        const lines = items.slice(0, 50).map((s) => `- ${summaryLine(s)}`);
-        const more = items.length > 50 ? `\n…and ${items.length - 50} more (see structuredContent).` : "";
-        return text(`${items.length} ${items.length === 1 ? name : plural}:\n${lines.join("\n")}${more}`, { items: items as unknown as JsonObject[] });
+      execute: async ({ offset = 0 }: { offset?: number }) => {
+        const all = await options.list();
+        const rest = all.slice(offset);
+        // As many as fit in one result; the rest come with a larger offset.
+        let shown = rest.length;
+        let result = listResult(rest.slice(0, shown), offset, all.length, [name, plural]);
+        while (shown > 1 && resultSize(result) > MAX_RESULT_CHARS) {
+          shown = Math.ceil(shown / 2);
+          result = listResult(rest.slice(0, shown), offset, all.length, [name, plural]);
+        }
+        return result;
       },
     }),
   );
@@ -136,7 +166,7 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
       title: `Get ${name}`,
       description:
         `Read one ${name} and its version. Pass \`fields\` (JSON Pointers such as "/stats/strength") to read only part of a large item. ` +
-        `Strings over ${MAX_STRING_BYTES / 1024} KB come back as {"$omitted": "…"} and can't be patched.${guidance}`,
+        `Strings over ${MAX_STRING_CHARS / 1024} KB come back as {"$omitted": "…"} and can't be patched.${guidance}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -154,14 +184,15 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
           const picked = project(item, fields);
           const { value } = omitLargeStrings(picked.fields);
           const note = picked.missing.length ? ` Not found: ${picked.missing.join(", ")}.` : "";
-          return text(`${name} ${id}, version ${version}.${note}\n${JSON.stringify(value)}`, { id, version: version ?? null, fields: value as JsonObject });
+          const result = text(`${name} ${id}, version ${version}.${note}\n${JSON.stringify(value)}`, { id, version: version ?? null, fields: value as JsonObject });
+          if (resultSize(result) <= MAX_RESULT_CHARS) return result;
+          return error(`These fields are too large to read at once (${kb(resultSize(result))}). Ask for fewer. Their sizes: ${fieldSizes(value, true)}.`);
         }
         const { value } = omitLargeStrings(item);
-        const json = JSON.stringify(value);
-        if (json.length > 80_000) {
-          return error(`This ${name} is too large to read whole (${Math.round(json.length / 1024)} KB). Ask for \`fields\`. Largest fields: ${fieldSizes(value)}.`);
-        }
-        return text(`${name} ${id}, version ${version}:\n${json}`, { id, version: version ?? null, item: value as JsonObject });
+        // The result carries the item twice: as text, and as structuredContent.
+        const result = text(`${name} ${id}, version ${version}:\n${JSON.stringify(value)}`, { id, version: version ?? null, item: value as JsonObject });
+        if (resultSize(result) <= MAX_RESULT_CHARS) return result;
+        return error(`This ${name} is too large to read whole (${kb(resultSize(result))}). Ask for \`fields\`. Largest fields: ${fieldSizes(value)}.`);
       },
     }),
   );
@@ -184,13 +215,13 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
           lastWritten.set(result.id, version);
           if (options.remove) {
             const removeItem = options.remove;
-            pushUndo({
-              undo: async () => {
-                if ((await versionOf(result.id)) !== lastWritten.get(result.id)) return conflictOnUndo(name, result.id);
-                await removeItem(result.id);
-                lastWritten.delete(result.id);
-                return text(`Undid the creation of ${name} ${result.id}.`, { undone: true, id: result.id });
-              },
+            pushUndo(async () => {
+              const current = await options.get(result.id);
+              if (!current) return error(`Nothing to undo: ${name} ${result.id} no longer exists.`, { undone: false });
+              if ((await versionOf(result.id, current)) !== lastWritten.get(result.id)) return conflictOnUndo(name, result.id);
+              await removeItem(result.id);
+              lastWritten.delete(result.id);
+              return text(`Undid the creation of ${name} ${result.id}.`, { undone: true, id: result.id });
             });
           }
           return text(`Created ${name} ${result.id}, version ${version}.`, { id: result.id, version: version ?? null });
@@ -261,20 +292,20 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
         const newVersion = result.version ?? (await versionOf(id));
         lastWritten.set(id, newVersion);
         remember(id, item);
-        pushUndo({
-          undo: async () => {
-            if ((await versionOf(id)) !== lastWritten.get(id)) return conflictOnUndo(name, id);
-            const previous = history.get(id)?.pop();
-            if (!previous) return error(`No earlier version of ${name} ${id} is kept.`);
-            const restored = await options.apply(id, previous);
-            if (!restored.ok) {
-              history.get(id)?.push(previous);
-              return invalid(restored.errors);
-            }
-            const restoredVersion = restored.version ?? (await versionOf(id));
-            lastWritten.set(id, restoredVersion);
-            return text(`Restored ${name} ${id} to its previous version (now version ${restoredVersion}).`, { undone: true, id, version: restoredVersion ?? null });
-          },
+        pushUndo(async () => {
+          const current = await options.get(id);
+          if (!current) return error(`Nothing to undo: ${name} ${id} no longer exists.`, { undone: false });
+          if ((await versionOf(id, current)) !== lastWritten.get(id)) return conflictOnUndo(name, id);
+          const previous = history.get(id)?.pop();
+          if (!previous) return error(`No earlier version of ${name} ${id} is kept.`);
+          const restored = await options.apply(id, previous);
+          if (!restored.ok) {
+            history.get(id)?.push(previous);
+            return invalid(restored.errors);
+          }
+          const restoredVersion = restored.version ?? (await versionOf(id));
+          lastWritten.set(id, restoredVersion);
+          return text(`Restored ${name} ${id} to its previous version (now version ${restoredVersion}).`, { undone: true, id, version: restoredVersion ?? null });
         });
         return text(`Updated ${name} ${id}; it is now version ${newVersion}.`, { id, version: newVersion ?? null });
       },
@@ -287,10 +318,9 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
       tw.registerTool({
         name: `delete_${name}`,
         title: `Delete ${name}`,
-        description: `Delete a ${name}. The user is asked to confirm in the app. This can't be undone.${guidance}`,
+        description: `Delete a ${name}. This can't be undone.${guidance}`,
         inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
         annotations: { readOnlyHint: false, destructiveHint: true },
-        confirm: true,
         execute: async ({ id }: { id: string }) => {
           if (!(await options.get(id))) return notFound(id);
           await removeItem(id);
@@ -304,7 +334,30 @@ export function exposeCollection<Item extends object, Summary = unknown>(tw: Tab
 
   return () => {
     for (const remove of removers) remove();
+    undo.leave();
   };
+}
+
+function listResult(items: unknown[], offset: number, total: number, noun: [one: string, many: string]): CallToolResult {
+  const end = offset + items.length;
+  const what = total === 1 ? noun[0] : noun[1];
+  const lines = items.slice(0, 50).map((s) => `- ${summaryLine(s)}`);
+  const unlisted = items.length > 50 ? `\n…and ${items.length - 50} more in structuredContent.` : "";
+  const range = offset > 0 || end < total ? ` (showing ${items.length ? `${offset + 1}–${end}` : "none"}${end < total ? `; call again with offset ${end} for the rest` : ""})` : "";
+  return text(`${total} ${what}${range}:\n${lines.join("\n")}${unlisted}`, {
+    items: items as JsonObject[],
+    total,
+    offset,
+    ...(end < total ? { nextOffset: end } : {}),
+  });
+}
+
+function resultSize(result: CallToolResult): number {
+  return JSON.stringify(result).length;
+}
+
+function kb(chars: number): string {
+  return `${Math.round(chars / 1024)} KB`;
 }
 
 function text(message: string, structured: JsonObject): CallToolResult {

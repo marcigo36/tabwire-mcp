@@ -5,3 +5,6 @@ dist/
 .dev.vars
 .DS_Store
 test-results/
+.passphrase.local
+# Built by packages/cli/scripts/bundle-relay.mjs
+packages/cli/relay/

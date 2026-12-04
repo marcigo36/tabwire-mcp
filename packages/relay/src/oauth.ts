@@ -5,15 +5,15 @@ import {
   OAuthResourceServer,
   type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
-import { hubFor, ownerOf, type Env, type GrantProps } from "./env";
+import { secretsEqual } from "./crypto";
+import { hubFor, ownerOf, passphraseStamp, type Env, type GrantProps } from "./env";
+import { passphraseRefusal } from "./owner";
 import { escapeHtml, htmlPage, messagePage } from "./html";
+import { formActionSource, hostOf, redirectTarget, type RedirectTarget } from "./redirects";
 import { handleMcp } from "./mcp";
 
 /** The one scope: use this app's tools. Requested first by clients, granted by the passphrase. */
 export const SCOPE = "tools";
-
-/** Claude's hosted OAuth callbacks (claude.ai and claude.com). Loopback redirects are allowed separately. */
-const CLAUDE_REDIRECTS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"];
 
 export interface Tenant {
   issuer: string;
@@ -43,6 +43,11 @@ export function tenantFor(origin: string, app: string): Tenant {
     clientRegistrationEndpoint: `${issuer}/register`,
     clientIdMetadataDocumentEnabled: true,
     scopesSupported: [SCOPE],
+    // Cursor signs in with cursor://… The library would refuse every app scheme; redirects.ts
+    // decides which ones are allowed (Cursor's exact address, and what the owner adds).
+    allowPrivateUseRedirectUris: true,
+    // No cached copy of client metadata documents: storing one is a KV write anyone could trigger.
+    clientIdMetadataDocumentFallback: false,
   });
   const resourceServer = new OAuthResourceServer<Env, GrantProps>({
     resourceMetadata: {
@@ -52,7 +57,12 @@ export function tenantFor(origin: string, app: string): Tenant {
       resource_name: `Tabwire: ${app}`,
     },
     requiredScopes: [SCOPE],
-    validateToken: (env) => (res, token) => authServer.validateToken(res, token, env),
+    // A token from before the passphrase changed is treated as invalid: the client is asked to sign in again.
+    validateToken: (env) => async (res, token) => {
+      if (!env.OWNER_PASSPHRASE) return null;
+      const valid = await authServer.validateToken(res, token, env);
+      return valid && (await secretsEqual(valid.props.stamp ?? "", await passphraseStamp(env))) ? valid : null;
+    },
     handler: { fetch: (request, env, ctx) => handleMcp(request, env, ctx, app) },
   });
   const tenant = { issuer, resource, authServer, resourceServer };
@@ -66,11 +76,18 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
   try {
     if (request.method === "GET") {
       const authRequest = await oauth.parseAuthRequest(request);
-      if (!isAllowedRedirect(authRequest.redirectUri, env)) return redirectNotAllowed(authRequest.redirectUri);
+      const target = redirectTarget(authRequest.redirectUri, env.ALLOWED_REDIRECT_URIS);
+      if (!target) return redirectNotAllowed(authRequest.redirectUri);
       const details = await oauth.describeConsent(authRequest);
       const origins = await hubFor(env, app).enrolledOrigins();
       const consent = await oauth.beginConsent(authRequest);
-      return htmlPage({ title: `Allow ${details.clientName}?`, body: consentBody(app, details, origins, consent.handle), headers: consent.headers });
+      return htmlPage({
+        title: `Allow ${details.clientName}?`,
+        body: consentBody(app, details, target, origins, consent.handle),
+        headers: consent.headers,
+        // Allowing sends the browser on to the client; the policy must let that redirect through.
+        formAction: formActionSource(authRequest.redirectUri),
+      });
     }
 
     if (request.method === "POST") {
@@ -84,19 +101,14 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
       // Check the passphrase before touching the handle, so a typo can be retried with Back.
       const check = await ownerOf(env).checkPassphrase(String(form.get("passphrase") ?? ""));
       if (!check.ok) {
-        const message =
-          check.reason === "wrong"
-            ? "That passphrase isn't right. Go back and try again."
-            : check.reason === "locked"
-              ? `Too many wrong passphrases. Try again in ${Math.ceil(check.retryAfterSec / 60)} min.`
-              : "This relay has no owner passphrase yet. Run the setup script again.";
-        return messagePage("Not allowed", message, check.reason === "locked" ? 429 : 401);
+        const { message, status } = passphraseRefusal(check);
+        return messagePage("Not allowed", check.reason === "wrong" ? `${message} Go back and try again.` : message, status);
       }
 
       const approved = await oauth.approveConsent(request, handle, { scope: [SCOPE] });
-      if (!isAllowedRedirect(approved.request.redirectUri, env)) return redirectNotAllowed(approved.request.redirectUri);
+      if (!redirectTarget(approved.request.redirectUri, env.ALLOWED_REDIRECT_URIS)) return redirectNotAllowed(approved.request.redirectUri);
       const client = await oauth.lookupClient(approved.request.clientId);
-      const props: GrantProps = { app, clientName: client?.clientName ?? approved.request.clientId };
+      const props: GrantProps = { app, clientName: client?.clientName ?? approved.request.clientId, stamp: await passphraseStamp(env) };
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
         userId: "owner",
@@ -117,38 +129,16 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
   }
 }
 
-/**
- * Only Claude's callbacks, loopback redirects (Claude Code and other local
- * clients) and any the operator adds. Stops a self-registered client from
- * phishing the passphrase into sending tokens elsewhere.
- */
-export function isAllowedRedirect(redirectUri: string, env: Env): boolean {
-  if (CLAUDE_REDIRECTS.includes(redirectUri)) return true;
-  const extra = (env.ALLOWED_REDIRECT_URIS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (extra.includes(redirectUri)) return true;
-  try {
-    const u = new URL(redirectUri);
-    return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function redirectNotAllowed(redirectUri: string): Response {
-  let host = redirectUri;
-  try {
-    host = new URL(redirectUri).host;
-  } catch {
-    // show it as given
-  }
   return messagePage(
     "Client not allowed",
-    `This relay only signs in Claude and apps on this computer, not ${host}. The relay owner can allow more in ALLOWED_REDIRECT_URIS.`,
+    `This relay signs in Claude, ChatGPT, VS Code, Cursor and programs on this computer, but not ${hostOf(redirectUri)}. ` +
+      `The relay owner can allow it by adding its redirect address to ALLOWED_REDIRECT_URIS.`,
     403,
   );
 }
 
-function consentBody(app: string, details: ConsentDescription, origins: string[], handle: string): string {
+function consentBody(app: string, details: ConsentDescription, target: RedirectTarget, origins: string[], handle: string): string {
   const who = details.clientDomain
     ? `<dd>${escapeHtml(details.clientName)} <span class="muted">(${escapeHtml(details.clientDomain)})</span></dd>`
     : `<dd>${escapeHtml(details.clientName)} <span class="muted">(name not verified)</span></dd>`;
@@ -156,15 +146,15 @@ function consentBody(app: string, details: ConsentDescription, origins: string[]
     ? origins.map((o) => `<dd>${escapeHtml(o)}</dd>`).join("")
     : `<dd class="warn">No browser is connected to this app yet. Use the app's Connect button first.</dd>`;
   return `
-<h1>Allow Claude to use ${escapeHtml(app)}?</h1>
+<h1>Allow ${escapeHtml(details.clientName)} to use ${escapeHtml(app)}?</h1>
 <p>Calls go to whichever of the app's tabs below was active last.</p>
 <dl class="card">
   <dt>App</dt><dd>${escapeHtml(app)}</dd>
   <dt>Connected pages</dt>${pages}
   <dt>Client</dt>${who}
-  <dt>Access goes to</dt><dd>${escapeHtml(details.redirectHost)}</dd>
+  <dt>Access goes to</dt><dd>${escapeHtml(target.name)} <span class="muted">(${escapeHtml(details.redirectHost)})</span></dd>
 </dl>
-${details.redirectIsLoopback ? `<p class="warn">This sends access to a program on your computer. Continue only if you just started signing in from it, for example in Claude Code.</p>` : ""}
+${target.kind === "local" ? `<p class="warn">This sends access to a program on your computer. Continue only if you just started signing in from it, for example in Claude Code or Cursor.</p>` : ""}
 <form method="post">
   <input type="hidden" name="handle" value="${escapeHtml(handle)}">
   <label for="passphrase">Owner passphrase</label>

@@ -22,9 +22,15 @@ export interface Strings {
   enrollRejected: string;
   // Status
   statusConnecting: string;
+  /** The browser can't open sockets although the relay answers (a WebKit bug after resuming). */
+  statusStuck: string;
+  reload: string;
   statusConnected: string;
   statusUnreachable: string;
   retry: string;
+  /** Another tab or browser holds the app's connection. */
+  statusInUse: string;
+  useHere: string;
   // Connected view
   connectorLabel: string;
   connectorHelp: string;
@@ -35,22 +41,16 @@ export interface Strings {
   // Outdated relay
   outdatedTitle: string;
   outdatedHelp: string;
-  // Confirmation
-  confirmTitle: string;
-  confirmBody: string;
-  confirmArguments: string;
-  allow: string;
-  alwaysAllow: string;
-  deny: string;
   // Tool results
-  declined: string;
   noResult: string;
   failed: string;
+  /** `beforeAgentCall` refused the call. */
+  refused: string;
   tooLarge: string;
 }
 
 export const defaultStrings: Strings = {
-  dialogTitle: "Connect Claude",
+  dialogTitle: "Connect your AI",
   close: "Close",
   relayPrompt: "Paste your relay address",
   relayHelp: "Setting up a relay prints its address, for example https://tabwire-relay.you.workers.dev. You only paste it once in this browser.",
@@ -66,26 +66,24 @@ export const defaultStrings: Strings = {
   enrollPopupBlocked: "Your browser blocked the window. Allow pop-ups for this site and try again.",
   enrollRejected: "Your relay no longer knows this browser. Connect it again.",
   statusConnecting: "Connecting to your relay…",
+  statusStuck: "Your browser can't open a connection to the relay, although the relay is answering. Reloading the page usually fixes this.",
+  reload: "Reload page",
   statusConnected: "Connected to your relay",
   statusUnreachable: "Can't reach your relay right now.",
   retry: "Try again",
-  connectorLabel: "Add this connector in Claude",
-  connectorHelp: "In Claude on the web or the desktop app, open Settings › Connectors › Add custom connector and paste this address. It then works in Claude's mobile apps too.",
+  statusInUse: "Your AI is using this app in another tab or browser.",
+  useHere: "Use here",
+  connectorLabel: "Add this address to your AI app",
+  connectorHelp: "It's an MCP server address. In Claude, open Settings › Connectors › Add custom connector. In ChatGPT, Cursor, VS Code or another agent, add it as a remote MCP server.",
   copy: "Copy",
   copied: "Copied",
   forget: "Forget this browser",
   forgetConfirm: "Disconnect this browser from your relay? You'll need the passphrase to connect it again.",
   outdatedTitle: "This app needs a newer relay",
   outdatedHelp: "Next time you're at your computer, run:",
-  confirmTitle: "Allow this action?",
-  confirmBody: "{client} wants to run “{tool}” in this app.",
-  confirmArguments: "Details",
-  allow: "Allow once",
-  alwaysAllow: "Always allow for {client}",
-  deny: "Deny",
-  declined: "The user declined this action in the app.",
   noResult: "Done.",
   failed: "The app reported an error: {message}",
+  refused: "The app didn't run this call: {message}",
   tooLarge: "The result was too large to send ({size}). Ask for less, for example fewer fields.",
 };
 

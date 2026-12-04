@@ -1,13 +1,10 @@
 {
   "name": "@tabwire/relay",
   "version": "0.1.0",
+  "private": true,
   "description": "The Tabwire relay: a Cloudflare Worker that is the MCP server for every app tab you connect",
   "type": "module",
   "license": "MIT",
-  "files": [
-    "src",
-    "wrangler.jsonc"
-  ],
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

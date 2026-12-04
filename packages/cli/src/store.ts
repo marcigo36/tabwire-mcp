@@ -1,0 +1,63 @@
+import { randomInt } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** Where the CLI remembers relays it deployed and the local dev passphrase. */
+export const CONFIG_DIR = process.env.TABWIRE_HOME || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "tabwire");
+
+export interface DeployedRelay {
+  name: string;
+  url: string;
+  accountId: string;
+  accountName: string;
+  kvId: string;
+}
+
+interface Stored {
+  relays?: Record<string, DeployedRelay>;
+  devPassphrase?: string;
+}
+
+function read(): Stored {
+  try {
+    return JSON.parse(readFileSync(join(CONFIG_DIR, "relays.json"), "utf8")) as Stored;
+  } catch {
+    return {};
+  }
+}
+
+function write(data: Stored): void {
+  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  const file = join(CONFIG_DIR, "relays.json");
+  writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(file, 0o600);
+}
+
+export function rememberRelay(relay: DeployedRelay): void {
+  const data = read();
+  write({ ...data, relays: { ...data.relays, [relay.name]: relay } });
+}
+
+export function forgetRelay(name: string): void {
+  const data = read();
+  const relays = { ...data.relays };
+  delete relays[name];
+  write({ ...data, relays });
+}
+
+/** The passphrase for `tabwire-relay dev`, made once per computer. */
+export function devPassphrase(): string {
+  const data = read();
+  if (data.devPassphrase) return data.devPassphrase;
+  const passphrase = generatePassphrase();
+  write({ ...data, devPassphrase: passphrase });
+  return passphrase;
+}
+
+/** Four groups of four, easy to type on a phone: about 80 bits. */
+export function generatePassphrase(): string {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789"; // no 0/o, 1/l/i
+  const group = () => Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join("");
+  return [group(), group(), group(), group()].join("-");
+}

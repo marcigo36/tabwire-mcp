@@ -77,7 +77,27 @@ function validate(c: Character): { path: string; message: string }[] {
 
 // ── Tabwire ─────────────────────────────────────────────────────────────────
 
-const tw = new Tabwire({ app: "tabwire-demo", title: "Tabwire Demo" });
+const allowWrites = document.querySelector<HTMLInputElement>("#allow-writes")!;
+const agentBadge = document.querySelector<HTMLElement>("#agent")!;
+let badgeTimer: ReturnType<typeof setTimeout> | undefined;
+
+const tw = new Tabwire({
+  app: "tabwire-demo",
+  title: "Tabwire Demo",
+  // Characters live in localStorage, so a reload loses nothing.
+  reloadWhenStuck: true,
+  debug: import.meta.env.DEV,
+  // Runs before every AI call: show who is working, and refuse changes while the user has paused them.
+  beforeAgentCall: ({ client, readOnly }) => {
+    agentBadge.textContent = `${client.name} is ${readOnly ? "reading" : "making changes"}…`;
+    agentBadge.hidden = false;
+    clearTimeout(badgeTimer);
+    badgeTimer = setTimeout(() => (agentBadge.hidden = true), 4_000);
+    if (!readOnly && !allowWrites.checked) {
+      throw new Error("The user has paused AI changes in this app. Ask them to tick “Let the AI make changes”, then try again.");
+    }
+  },
+});
 
 exposeCollection<Character, { id: string; name: string; class: string; level: number }>(tw, {
   name: "character",
@@ -124,7 +144,7 @@ const connectButton = document.querySelector<HTMLButtonElement>("#connect")!;
 connectButton.addEventListener("click", () => tw.openConnectDialog());
 tw.subscribe(({ status }) => {
   connectButton.dataset.status = status;
-  connectButton.textContent = status === "connected" ? "Claude connected" : "Connect Claude";
+  connectButton.textContent = status === "connected" ? "AI connected" : status === "in-use-elsewhere" ? "AI in another tab" : "Connect AI";
 });
 
 document.querySelector("#add")!.addEventListener("click", () => {

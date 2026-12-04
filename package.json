@@ -6,17 +6,20 @@
     "packages/page",
     "packages/collections",
     "packages/relay",
+    "packages/cli",
     "examples/demo"
   ],
   "scripts": {
-    "build": "tsc -b packages/page packages/collections",
-    "typecheck": "tsc -b packages/page packages/collections && tsc -p packages/relay --noEmit",
+    "build": "node scripts/sync-versions.mjs && tsc -b packages/page packages/collections && npm run build -w tabwire-relay",
+    "typecheck": "node scripts/sync-versions.mjs --check && tsc -b packages/page packages/collections && tsc -p packages/relay --noEmit && tsc -p packages/cli --noEmit && tsc -p e2e",
     "test": "vitest run",
     "test:relay": "vitest run --project relay",
     "dev:relay": "npm run dev -w @tabwire/relay",
-    "dev:demo": "npm run dev -w tabwire-demo"
+    "dev:demo": "npm run dev -w tabwire-demo",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.0.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

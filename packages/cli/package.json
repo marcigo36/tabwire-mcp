@@ -1,0 +1,23 @@
+{
+  "name": "tabwire-relay",
+  "version": "0.1.0",
+  "description": "Deploy and manage your own Tabwire relay: the bridge between AI agents and your web apps",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "tabwire-relay": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "relay"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/bundle-relay.mjs && tsc -p ."
+  },
+  "dependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

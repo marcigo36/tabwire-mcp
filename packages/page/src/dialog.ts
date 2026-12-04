@@ -1,8 +1,5 @@
-import type { CallMessage } from "./protocol";
 import { fill } from "./strings";
-import type { PageTool, Tabwire, TabwireState } from "./tabwire";
-
-export type ConfirmDecision = "once" | "always" | "deny";
+import type { Tabwire, TabwireState } from "./tabwire";
 
 const CSS = `
   :host { all: initial; }
@@ -41,14 +38,14 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEle
   return el;
 }
 
-function mount(): { root: ShadowRoot; dialog: HTMLDialogElement; remove: () => void } {
+function mount(): { dialog: HTMLDialogElement; remove: () => void } {
   const host = document.createElement("tabwire-dialog");
-  const root = host.attachShadow({ mode: "closed" });
+  const root = host.attachShadow({ mode: "open" });
   root.append(h("style", { textContent: CSS }));
   const dialog = h("dialog");
   root.append(dialog);
   document.body.append(host);
-  return { root, dialog, remove: () => host.remove() };
+  return { dialog, remove: () => host.remove() };
 }
 
 function copyButton(tw: Tabwire, text: string): HTMLButtonElement {
@@ -68,21 +65,30 @@ function copyButton(tw: Tabwire, text: string): HTMLButtonElement {
 /** The connect dialog: one view per status, re-rendered on every state change. */
 export class ConnectDialog {
   private readonly dialog: HTMLDialogElement;
+  private readonly unmount: () => void;
+  private readonly unsubscribe: () => void;
   private editingRelay = false;
   private relayError: string | undefined;
   /** What the user typed, kept across re-renders. */
   private relayDraft: string | undefined;
 
   constructor(private readonly tw: Tabwire) {
-    this.dialog = mount().dialog;
+    const { dialog, remove } = mount();
+    this.dialog = dialog;
+    this.unmount = remove;
     this.dialog.addEventListener("close", () => {
       this.editingRelay = false;
       this.relayError = undefined;
       this.relayDraft = undefined;
     });
-    tw.subscribe(() => {
+    this.unsubscribe = tw.subscribe(() => {
       if (this.dialog.open) this.render();
     });
+  }
+
+  destroy(): void {
+    this.unsubscribe();
+    this.unmount();
   }
 
   open(): void {
@@ -105,11 +111,18 @@ export class ConnectDialog {
     const s = this.tw.strings;
     if (state.status === "needs-relay" || this.editingRelay) return this.relayView();
 
-    const changeRelay = h("button", { type: "button", class: "link", textContent: s.changeRelay });
-    changeRelay.addEventListener("click", () => {
+    // An app with its own relay doesn't let the user pick another.
+    const changeRelay = this.tw.relayIsFixed ? null : h("button", { type: "button", class: "link", textContent: s.changeRelay });
+    changeRelay?.addEventListener("click", () => {
       this.editingRelay = true;
       this.render();
     });
+    const relayLine = (...before: (Node | string)[]) => {
+      const parts: (Node | string)[] = [...before];
+      if (before.length && changeRelay) parts.push(" · ");
+      if (changeRelay) parts.push(changeRelay);
+      return parts.length ? [h("p", { class: "muted" }, ...parts)] : [];
+    };
 
     switch (state.status) {
       case "needs-enrollment":
@@ -122,14 +135,24 @@ export class ConnectDialog {
         const nodes: Node[] = [h("p", { textContent: s.enrollPrompt })];
         if (notice) nodes.push(notice);
         if (state.status === "enrolling") nodes.push(h("p", { class: "muted", textContent: s.enrollWaiting }));
-        nodes.push(
-          h("div", { class: "actions" }, connect),
-          h("p", { class: "muted" }, h("code", { textContent: state.relay ?? "" }), " · ", changeRelay),
-        );
+        nodes.push(h("div", { class: "actions" }, connect), ...relayLine(h("code", { textContent: state.relay ?? "" })));
         return nodes;
       }
-      case "connecting":
-        return [h("p", { class: "muted", textContent: s.statusConnecting }), h("p", { class: "muted" }, changeRelay)];
+      case "connecting": {
+        const nodes: Node[] = [h("p", { class: "muted", textContent: s.statusConnecting })];
+        if (state.notice === "stuck") {
+          const reload = h("button", { type: "button", class: "primary", textContent: s.reload });
+          reload.addEventListener("click", () => location.reload());
+          nodes.push(h("p", { class: "warn", textContent: s.statusStuck }), h("div", { class: "actions" }, reload));
+        }
+        nodes.push(...relayLine());
+        return nodes;
+      }
+      case "in-use-elsewhere": {
+        const useHere = h("button", { type: "button", class: "primary", textContent: s.useHere });
+        useHere.addEventListener("click", () => this.tw.takeOver());
+        return [h("p", { textContent: s.statusInUse }), h("div", { class: "actions" }, useHere), ...relayLine()];
+      }
       case "unreachable": {
         const retry = h("button", { type: "button", class: "primary", textContent: s.retry });
         retry.addEventListener("click", () => void this.tw.connect());
@@ -137,7 +160,7 @@ export class ConnectDialog {
           h("p", { class: "warn", textContent: s.statusUnreachable }),
           h("p", { class: "muted" }, h("code", { textContent: state.relay ?? "" })),
           h("div", { class: "actions" }, retry),
-          h("p", { class: "muted" }, changeRelay),
+          ...relayLine(),
         ];
       }
       case "relay-outdated": {
@@ -160,7 +183,7 @@ export class ConnectDialog {
           h("div", { class: "copy-row" }, h("code", { textContent: connector }), copyButton(this.tw, connector)),
           h("p", { class: "muted", textContent: s.connectorHelp }),
           h("div", { class: "actions" }, forget),
-          h("p", { class: "muted" }, changeRelay),
+          ...relayLine(),
         ];
       }
       default:
@@ -195,42 +218,3 @@ export class ConnectDialog {
   }
 }
 
-/** Asks the user before a `confirm: true` tool runs. Resolves "deny" if the relay cancels the call. */
-export function confirmCall(tw: Tabwire, tool: PageTool, call: CallMessage, signal: AbortSignal): Promise<ConfirmDecision> {
-  const s = tw.strings;
-  const { dialog, remove } = mount();
-  return new Promise<ConfirmDecision>((resolve) => {
-    const finish = (decision: ConfirmDecision) => {
-      signal.removeEventListener("abort", onAbort);
-      if (dialog.open) dialog.close();
-      remove();
-      resolve(decision);
-    };
-    const onAbort = () => finish("deny");
-    signal.addEventListener("abort", onAbort);
-
-    const args = JSON.stringify(call.arguments, null, 2);
-    const button = (label: string, decision: ConfirmDecision, primary = false) => {
-      const b = h("button", { type: "button", textContent: label, className: primary ? "primary" : "" });
-      b.addEventListener("click", () => finish(decision));
-      return b;
-    };
-    dialog.append(
-      h(
-        "div",
-        { class: "body" },
-        h("header", {}, h("h2", { textContent: s.confirmTitle })),
-        h("p", { textContent: fill(s.confirmBody, { client: call.client.name, tool: tool.title ?? tool.name }) }),
-        h("p", { class: "muted", textContent: tool.description }),
-        args !== "{}" && h("p", { class: "muted", textContent: s.confirmArguments }),
-        args !== "{}" && h("pre", { textContent: args.length > 2000 ? `${args.slice(0, 2000)}…` : args }),
-        h("div", { class: "actions" }, button(s.allow, "once", true), button(fill(s.alwaysAllow, { client: call.client.name }), "always"), button(s.deny, "deny")),
-      ),
-    );
-    dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      finish("deny");
-    });
-    dialog.showModal();
-  });
-}

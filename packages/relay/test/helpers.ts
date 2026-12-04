@@ -20,22 +20,32 @@ export interface FakePage {
   close(): void;
 }
 
+export interface PageOptions {
+  tools?: ToolSpec[];
+  /** Answers each call; defaults to "ok". */
+  onCall?: (call: CallMessage) => CallToolResult | Promise<CallToolResult>;
+  /** The page's origin, as the browser would send it. */
+  origin?: string;
+  /** Defaults to a fresh id: a new tab. */
+  tabId?: string;
+  /** Ask to take the connection over from another tab. */
+  takeOver?: boolean;
+  /** A half-open socket: the page never sees calls. */
+  silent?: boolean;
+}
+
 /** A stand-in for a browser tab running @tabwire/page. */
-export function connectPage(
-  base: string,
-  app: string,
-  token: string,
-  tools: ToolSpec[],
-  onCall: (call: CallMessage) => CallToolResult | Promise<CallToolResult> = () => ({ content: [{ type: "text", text: "ok" }] }),
-  origin = PAGE_ORIGIN,
-): FakePage {
+export function connectPage(base: string, app: string, token: string, options: PageOptions = {}): FakePage {
+  const { tools = [], onCall = () => ({ content: [{ type: "text", text: "ok" }] }), origin = PAGE_ORIGIN } = options;
   const ws = new WebSocket(`${base.replace(/^http/, "ws")}/v1/page?app=${app}`, { origin });
   let resolveWelcome!: (w: WelcomeMessage) => void;
   const welcome = new Promise<WelcomeMessage>((r) => (resolveWelcome = r));
   const closed = new Promise<number>((r) => ws.on("close", (code) => r(code)));
 
   ws.on("open", () => {
-    ws.send(JSON.stringify({ type: "hello", protocol: 1, app, token, tools, title: "Demo App", library: { name: "test", version: "0" } }));
+    const tabId = options.tabId ?? crypto.randomUUID();
+    const takeOver = options.takeOver ?? false;
+    ws.send(JSON.stringify({ type: "hello", protocol: 1, app, token, tools, title: "Demo App", library: { name: "test", version: "0" }, tabId, takeOver }));
   });
   ws.on("message", async (data) => {
     const text = data.toString();
@@ -43,6 +53,8 @@ export function connectPage(
     const message = JSON.parse(text) as RelayMessage;
     if (message.type === "welcome") resolveWelcome(message);
     if (message.type === "call") {
+      if (options.silent) return; // a half-open socket: the page never sees the call
+      ws.send(JSON.stringify({ type: "ack", id: message.id }));
       const result = await onCall(message);
       ws.send(JSON.stringify({ type: "result", id: message.id, result }));
     }
@@ -76,9 +88,10 @@ export async function registerClient(base: string, app: string, redirectUri: str
   return ((await res.json()) as { client_id: string }).client_id;
 }
 
-/** Walks the whole authorization-code flow the way Claude Code would, typing the passphrase. */
-export async function authorize(base: string, app: string, passphrase: string) {
-  const redirectUri = "http://127.0.0.1:33418/callback";
+const LOCAL_CALLBACK = "http://127.0.0.1:33418/callback";
+
+/** Registers a client and opens the consent page, as an MCP client sends the user there. */
+export async function openConsent(base: string, app: string, redirectUri = LOCAL_CALLBACK) {
   const clientId = await registerClient(base, app, redirectUri);
   const verifier = base64url(randomBytes(32));
   const challenge = base64url(createHash("sha256").update(verifier).digest());
@@ -99,6 +112,12 @@ export async function authorize(base: string, app: string, passphrase: string) {
   const page = await fetch(authUrl, { redirect: "manual" });
   const html = await page.text();
   if (page.status !== 200) throw new Error(`authorize page: ${page.status} ${html}`);
+  return { page, html, authUrl, clientId, verifier, resource, redirectUri };
+}
+
+/** Walks the whole authorization-code flow the way Claude Code would, typing the passphrase. */
+export async function authorize(base: string, app: string, passphrase: string, callback = LOCAL_CALLBACK) {
+  const { page, html, authUrl, clientId, verifier, resource, redirectUri } = await openConsent(base, app, callback);
   const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1];
   if (!handle) throw new Error("no consent handle in page");
   const cookie = page.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");

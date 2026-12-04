@@ -18,6 +18,8 @@ export const HEARTBEAT_INTERVAL_MS = 30_000;
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 
 export const DEFAULT_CALL_TIMEOUT_MS = 20_000;
+/** A call not acknowledged within this time means the socket is dead; the relay drops it and tries again. */
+export const CALL_ACK_TIMEOUT_MS = 4_000;
 export const MAX_CALL_TIMEOUT_MS = 120_000;
 
 /** App ids appear in URLs and Durable Object names. */
@@ -27,6 +29,12 @@ export function isValidAppId(app: string): boolean {
   return APP_ID_PATTERN.test(app);
 }
 
+/** Tool names, as MCP allows them. */
+export const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+
+/** Hosts that mean "this computer": plain http is fine for them. */
+export const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
+
 export interface ToolAnnotations {
   title?: string;
   readOnlyHint?: boolean;
@@ -35,7 +43,11 @@ export interface ToolAnnotations {
   openWorldHint?: boolean;
 }
 
-/** A tool as the page declares it. The relay serves everything but `confirm` and `timeoutMs` to Claude. */
+/**
+ * A tool as the page declares it. The relay serves everything but `timeoutMs` to the AI client.
+ * Approval is the client's job (per-tool permissions in its connector settings, guided by
+ * `annotations`). An app that wants its own prompt shows it inside `execute` and raises `timeoutMs`.
+ */
 export interface ToolSpec {
   name: string;
   title?: string;
@@ -43,8 +55,6 @@ export interface ToolSpec {
   inputSchema: JsonObject;
   outputSchema?: JsonObject;
   annotations?: ToolAnnotations;
-  /** Ask the user in the page before running. */
-  confirm?: boolean;
   /** Per-call timeout, capped at {@link MAX_CALL_TIMEOUT_MS}. */
   timeoutMs?: number;
 }
@@ -62,7 +72,7 @@ export interface CallToolResult {
 }
 
 export interface CallingClient {
-  /** OAuth client id: stable per client registration, used for "always allow". */
+  /** OAuth client id: stable per client registration. */
   id: string;
   /** Display name from the client's registration. Self-asserted unless verified by CIMD. */
   name: string;
@@ -78,6 +88,18 @@ export interface HelloMessage {
   tools: ToolSpec[];
   title: string;
   library: { name: string; version: string };
+  /**
+   * Stable per tab (kept in sessionStorage, so it survives reloads). The relay
+   * gives the app's connection to one tab at a time and recognises that tab by
+   * this id when it reconnects.
+   */
+  tabId: string;
+  /**
+   * false: an automatic connect or reconnect. Accepted only if this tab holds
+   * the connection or no tab is connected. true: the user (or the app) asked to
+   * use this tab, which disconnects the tab that held it.
+   */
+  takeOver: boolean;
 }
 
 export interface ToolsMessage {
@@ -85,8 +107,10 @@ export interface ToolsMessage {
   tools: ToolSpec[];
 }
 
-export interface ActiveMessage {
-  type: "active";
+/** Sent the moment a call arrives, before the tool runs; proves the socket is alive. */
+export interface AckMessage {
+  type: "ack";
+  id: string;
 }
 
 export interface ResultMessage {
@@ -100,11 +124,12 @@ export interface ForgetMessage {
   type: "forget";
 }
 
-export type PageMessage = HelloMessage | ToolsMessage | ActiveMessage | ResultMessage | ForgetMessage;
+export type PageMessage = HelloMessage | ToolsMessage | AckMessage | ResultMessage | ForgetMessage;
 
 // ── Relay → page ─────────────────────────────────────────────────────────────
 
-export type WelcomeRejection = "bad-token" | "unsupported-protocol" | "bad-hello";
+/** "in-use": another tab holds the connection; the hello didn't ask to take over. */
+export type WelcomeRejection = "bad-token" | "unsupported-protocol" | "bad-hello" | "in-use";
 
 export interface WelcomeMessage {
   type: "welcome";
@@ -112,7 +137,7 @@ export interface WelcomeMessage {
   relayVersion: number;
   ok: boolean;
   reason?: WelcomeRejection;
-  /** The app's connector address to add in Claude. */
+  /** The app's MCP address, to add in any MCP client. */
   connector: string;
 }
 
@@ -137,7 +162,11 @@ export type RelayMessage = WelcomeMessage | CallMessage | CancelMessage;
 export const CloseCode = {
   Unauthorized: 4401,
   Forgotten: 4410,
+  /** Another tab took the connection over (or this tab's own newer socket replaced this one). */
   Replaced: 4409,
+  /** Another tab holds the connection. */
+  InUse: 4423,
+  Unresponsive: 4408,
   ProtocolError: 4400,
   TooLarge: 4413,
 } as const;

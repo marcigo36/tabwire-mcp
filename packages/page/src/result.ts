@@ -7,30 +7,39 @@ const SUMMARY_CHARS = 2_000;
 
 /**
  * What a tool's `execute` may return:
- * - a full MCP `CallToolResult` (has a `content` array), passed through;
+ * - a full MCP `CallToolResult` (only `content`, `structuredContent`, `isError`, `_meta`), passed through;
  * - a string, sent as text;
  * - any other JSON value, sent as `structuredContent` (objects) plus a text copy;
  * - nothing, sent as a short "Done."
  */
 export type ToolReturn = CallToolResult | string | number | boolean | null | undefined | JsonObject | unknown[];
 
+/**
+ * A full MCP result: a `content` array of typed blocks. Checked strictly, so app
+ * data that happens to have a `content` field (a note, a document) is sent as
+ * data rather than mistaken for a result.
+ */
 export function isCallToolResult(value: unknown): value is CallToolResult {
-  return isRecord(value) && Array.isArray(value.content);
+  if (!isRecord(value) || !Array.isArray(value.content)) return false;
+  if (!value.content.every((block) => isRecord(block) && typeof block.type === "string")) return false;
+  const allowed = new Set(["content", "structuredContent", "isError", "_meta"]);
+  return Object.keys(value).every((key) => allowed.has(key));
 }
 
 export function toCallToolResult(value: unknown, strings: Strings): CallToolResult {
-  let result: CallToolResult;
-  if (isCallToolResult(value)) result = value;
-  else if (value === undefined || value === null) result = text(strings.noResult);
-  else if (typeof value === "string") result = text(value);
-  else if (typeof value === "number" || typeof value === "boolean") result = text(String(value));
-  else {
-    const json = JSON.stringify(value);
-    result = { content: [{ type: "text", text: json.length > SUMMARY_CHARS ? `${json.slice(0, SUMMARY_CHARS)}… (full result in structuredContent)` : json }] };
-    if (isRecord(value)) result.structuredContent = value as JsonObject;
-    else result = { content: [{ type: "text", text: json }] };
-  }
-  return enforceSize(result, strings);
+  return enforceSize(wrap(value, strings), strings);
+}
+
+function wrap(value: unknown, strings: Strings): CallToolResult {
+  if (isCallToolResult(value)) return value;
+  if (value === undefined || value === null) return text(strings.noResult);
+  if (typeof value === "string") return text(value);
+  if (typeof value !== "object") return text(String(value));
+  // JSON: objects also go out as structuredContent, with a shortened text copy for clients that only read text.
+  const json = JSON.stringify(value);
+  if (!isRecord(value)) return text(json);
+  const short = json.length > SUMMARY_CHARS ? `${json.slice(0, SUMMARY_CHARS)}… (full result in structuredContent)` : json;
+  return { content: [{ type: "text", text: short }], structuredContent: value as JsonObject };
 }
 
 export function errorResult(message: string): CallToolResult {

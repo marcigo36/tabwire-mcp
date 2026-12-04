@@ -1,14 +1,14 @@
 import { formatPointer, getAt, isObject } from "./patch";
 
-/** Strings longer than this (data-URL portraits and the like) are replaced in results. */
-export const MAX_STRING_BYTES = 32 * 1024;
+/** Strings longer than this many characters (data-URL portraits and the like) are replaced in results. */
+export const MAX_STRING_CHARS = 32 * 1024;
 
 export interface Omitted {
   $omitted: string;
 }
 
 /**
- * Returns a copy of `value` with every string over {@link MAX_STRING_BYTES}
+ * Returns a copy of `value` with every string over {@link MAX_STRING_CHARS}
  * replaced by `{ "$omitted": "image/png, 812 KB" }`, and the JSON Pointers
  * (relative to `base`) of what was left out.
  */
@@ -16,7 +16,7 @@ export function omitLargeStrings(value: unknown, base: string[] = []): { value: 
   const omitted: string[] = [];
   const walk = (v: unknown, path: string[]): unknown => {
     if (typeof v === "string") {
-      if (byteLength(v) <= MAX_STRING_BYTES) return v;
+      if (v.length <= MAX_STRING_CHARS) return v;
       omitted.push(formatPointer(path));
       return { $omitted: describe(v) } satisfies Omitted;
     }
@@ -49,23 +49,21 @@ export function project(item: unknown, fields: readonly string[]): { fields: Rec
   return { fields: out, missing };
 }
 
-/** Approximate size of each top-level field, to suggest `fields` when an item is too big. */
-export function fieldSizes(item: unknown): string {
+/**
+ * Approximate size of each top-level field, to suggest `fields` when an item
+ * is too big. `keysArePointers`: the keys are already JSON Pointers (a `fields` read).
+ */
+export function fieldSizes(item: unknown, keysArePointers = false): string {
   if (!isObject(item)) return "";
   return Object.entries(item)
-    .map(([k, v]) => [k, JSON.stringify(v)?.length ?? 0] as const)
+    .map(([k, v]) => [keysArePointers ? k : formatPointer([k]), JSON.stringify(v)?.length ?? 0] as const)
     .sort((a, b) => b[1] - a[1])
-    .map(([k, n]) => `/${k} (${n < 1024 ? `${n} B` : `${Math.round(n / 1024)} KB`})`)
+    .map(([pointer, n]) => `${pointer} (${n < 1024 ? `${n} B` : `${Math.round(n / 1024)} KB`})`)
     .join(", ");
 }
 
 function describe(s: string): string {
-  const kb = `${Math.round(byteLength(s) / 1024)} KB`;
+  const kb = `${Math.round(s.length / 1024)} KB`; // characters, close to bytes for data URLs
   const mime = /^data:([\w.+-]+\/[\w.+-]+)[;,]/.exec(s)?.[1];
   return mime ? `${mime}, ${kb}` : `text, ${kb}`;
-}
-
-function byteLength(s: string): number {
-  // UTF-16 length is a close-enough lower bound and avoids encoding large strings.
-  return s.length;
 }

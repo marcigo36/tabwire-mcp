@@ -95,7 +95,7 @@ describe("exposeCollection", () => {
   it("generates the tools, with one shared undo", () => {
     const names = tw.toolSpecs().map((t) => t.name);
     expect(names).toEqual(["undo_last_change", "list_heros", "get_hero", "create_hero", "update_hero", "delete_hero"]);
-    expect(tw.toolSpecs().find((t) => t.name === "delete_hero")?.confirm).toBe(true);
+    expect(tw.toolSpecs().find((t) => t.name === "delete_hero")?.annotations).toMatchObject({ destructiveHint: true });
   });
 
   it("registers undo_last_change once however many collections there are", () => {
@@ -193,4 +193,76 @@ describe("exposeCollection", () => {
     expect(store.has("h1")).toBe(false);
     expect((await call("delete_hero", { id: "h1" })).isError).toBe(true);
   });
+
+  it("undoes nothing for an item deleted since its change", async () => {
+    await call("create_hero", { item: { id: "h3", name: "Cass", level: 1, tags: [] } });
+    await call("delete_hero", { id: "h3" });
+    const undo = await call("undo_last_change");
+    expect(undo.isError).toBe(true);
+    expect(undo.text).toContain("no longer exists");
+  });
 });
+
+describe("result sizes", () => {
+  it("asks for fields when an item is too large for one result, counting both copies", async () => {
+    // About 50 KB of JSON: under the result limit once, over it twice (text plus structuredContent).
+    const notes = Array.from({ length: 2_000 }, (_, i) => `note ${i} ${"x".repeat(15)}`);
+    const big = new Tabwire({ app: "size-app", autoConnect: false });
+    exposeCollection(big, {
+      name: "doc",
+      schema: { type: "object" },
+      list: () => [],
+      get: () => ({ id: "d1", notes }),
+      apply: () => ({ ok: true }),
+    });
+    const result = await big.callTool("get_doc", { id: "d1" });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("Ask for `fields`");
+  });
+
+  it("names the requested fields by their own paths when they're too large", async () => {
+    const big = new Tabwire({ app: "fields-app", autoConnect: false });
+    const notes = Array.from({ length: 2_000 }, (_, i) => `note ${i} ${"x".repeat(15)}`);
+    exposeCollection(big, { name: "doc", schema: { type: "object" }, list: () => [], get: () => ({ id: "d1", notes }), apply: () => ({ ok: true }) });
+    const text = JSON.stringify((await big.callTool("get_doc", { id: "d1", fields: ["/notes"] })).content);
+    expect(text).toContain("Their sizes: /notes (");
+    expect(text).not.toContain("//notes");
+  });
+
+  it("pages a long list with offset", async () => {
+    const many = new Tabwire({ app: "list-app", autoConnect: false });
+    const rows = Array.from({ length: 3_000 }, (_, i) => ({ id: `row-${i}`, name: `Row number ${i} with a longer name to fill space` }));
+    exposeCollection(many, { name: "row", schema: { type: "object" }, list: () => rows, get: () => undefined, apply: () => ({ ok: true }) });
+    const first = await many.callTool("list_rows");
+    expect(first.isError).toBeFalsy();
+    const page = first.structuredContent as { items: unknown[]; total: number; nextOffset: number };
+    expect(page.total).toBe(3_000);
+    expect(page.items.length).toBeLessThan(3_000);
+    expect(page.nextOffset).toBe(page.items.length);
+    const second = await many.callTool("list_rows", { offset: page.nextOffset });
+    expect((second.structuredContent as { offset: number }).offset).toBe(page.nextOffset);
+  });
+});
+
+describe("undo_last_change lifecycle", () => {
+  it("goes away with the last collection that used it", () => {
+    const page = new Tabwire({ app: "undo-app", autoConnect: false });
+    const options = { schema: { type: "object" }, list: () => [], get: () => undefined, apply: () => ({ ok: true as const }) };
+    const offA = exposeCollection(page, { name: "apple", ...options });
+    const offB = exposeCollection(page, { name: "pear", ...options });
+    offA();
+    expect(page.hasTool("undo_last_change")).toBe(true);
+    offB();
+    expect(page.hasTool("undo_last_change")).toBe(false);
+  });
+});
+
+describe("patch safety", () => {
+  it("keeps a __proto__ key an ordinary key", () => {
+    const next = applyPatch({ a: 1 } as Record<string, unknown>, readPatch([{ op: "add", path: "/__proto__", value: { polluted: true } }]));
+    expect(Object.getPrototypeOf(next)).toBe(Object.prototype);
+    expect(Object.hasOwn(next, "__proto__")).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});
+

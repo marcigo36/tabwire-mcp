@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, isValidAppId, type RelayInfo } from "@tabwire/page/protocol";
 import { handleEnroll } from "./enroll";
-import { RELAY_VERSION, hubFor, type Env } from "./env";
+import { RELAY_VERSION, hubFor, ownerOf, type Env } from "./env";
 import { escapeHtml, htmlPage } from "./html";
 import { handleAuthorize, tenantFor } from "./oauth";
 
@@ -34,6 +34,7 @@ export default {
       const tenant = tenantFor(url.origin, app);
       if (rest === "/mcp" || rest.startsWith("/mcp/")) return tenant.resourceServer.fetch(request, env, ctx);
       if (rest === "/authorize") return handleAuthorize(request, env, app, tenant);
+      if (rest === "/register" && request.method === "POST" && !(await ownerOf(env).allowRegistration())) return registrationsUsedUp();
       // Token, revocation and registration endpoints.
       return tenant.authServer.fetch(request, env, ctx);
     }
@@ -41,6 +42,14 @@ export default {
     return new Response("Not found", { status: 404 });
   },
 } satisfies ExportedHandler<Env>;
+
+/** RFC 7591 error for a registration refused by the daily cap. */
+function registrationsUsedUp(): Response {
+  return Response.json(
+    { error: "invalid_client_metadata", error_description: "This relay has registered as many new AI clients as it allows today. Try again tomorrow." },
+    { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "3600" } },
+  );
+}
 
 function info(request: Request): Response {
   const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET", "Cache-Control": "no-store" };
@@ -65,6 +74,6 @@ function home(url: URL): Response {
     body: `<h1>Your Tabwire relay is running</h1>
 <p>Paste this address into an app's connect dialog:</p>
 <p class="card"><strong>${escapeHtml(url.origin)}</strong></p>
-<p class="muted">Relay version ${RELAY_VERSION}. This relay passes tool calls between Claude and your open app tabs, and never stores what they contain.</p>`,
+<p class="muted">Relay version ${RELAY_VERSION}. This relay passes tool calls between your AI apps and your open app tabs, and never stores what they contain.</p>`,
   });
 }

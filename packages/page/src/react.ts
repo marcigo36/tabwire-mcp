@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { PageTool, Tabwire, TabwireState } from "./tabwire";
 
 /**
@@ -6,15 +6,12 @@ import type { PageTool, Tabwire, TabwireState } from "./tabwire";
  *
  * ```tsx
  * const { status, connector } = useTabwire(tw);
- * return <button onClick={() => tw.openConnectDialog()}>{status === "connected" ? "Claude connected" : "Connect Claude"}</button>;
+ * return <button onClick={() => tw.openConnectDialog()}>{status === "connected" ? "AI connected" : "Connect AI"}</button>;
  * ```
  */
 export function useTabwire(tw: Tabwire): TabwireState {
-  return useSyncExternalStore(
-    (onChange) => tw.subscribe(onChange),
-    () => tw.getState(),
-    () => tw.getState(),
-  );
+  const subscribe = useCallback((onChange: () => void) => tw.subscribe(onChange), [tw]);
+  return useSyncExternalStore(subscribe, () => tw.getState(), () => tw.getState());
 }
 
 /**

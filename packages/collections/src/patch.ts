@@ -1,6 +1,6 @@
 /**
  * JSON Pointer (RFC 6901) and JSON Patch (RFC 6902), applied to a deep copy.
- * Errors name the failing operation so Claude can fix the patch.
+ * Errors name the failing operation so the AI can fix the patch.
  */
 
 export type PatchOperation =
@@ -64,7 +64,7 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
-/** Validates the shape of a patch sent by Claude. */
+/** Validates the shape of a patch sent by an AI agent. */
 export function readPatch(value: unknown): PatchOperation[] {
   if (!Array.isArray(value)) throw new PatchError("the patch must be an array of operations", -1, "");
   return value.map((raw, index) => {
@@ -146,7 +146,8 @@ function add(root: unknown, pointer: string, value: unknown): unknown {
     if (i === undefined) throw new Error(`array index "${last}" is out of range (length ${parent.length})`);
     parent.splice(i, 0, value);
   } else {
-    parent[last] = value;
+    // defineProperty, not assignment: a "__proto__" key stays an ordinary key.
+    Object.defineProperty(parent, last, { value, writable: true, enumerable: true, configurable: true });
   }
   return root;
 }
