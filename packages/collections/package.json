@@ -1,0 +1,30 @@
+{
+  "name": "@tabwire/collections",
+  "version": "0.1.0",
+  "description": "Generate list/get/create/update/delete/undo tools for Tabwire from an app's own data functions",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "src"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.7"
+  },
+  "peerDependencies": {
+    "@tabwire/page": "0.1.0"
+  },
+  "devDependencies": {
+    "@tabwire/page": "0.1.0"
+  }
+}

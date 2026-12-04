@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; font: 15px/1.5 system-ui, -apple-system, sans-serif; }
+body { max-width: 720px; margin: 0 auto; padding: 24px 16px; }
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { margin: 0; font-size: 22px; }
+.hint { color: GrayText; }
+button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid GrayText; background: transparent; cursor: pointer; }
+#connect[data-status="connected"] { border-color: #1e7d32; color: #1e7d32; }
+.card { border: 1px solid color-mix(in srgb, GrayText 40%, transparent); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+.card h2 { margin: 0 0 4px; font-size: 17px; }
+.card dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
+.card dt { color: GrayText; }
+.card dd { margin: 0; }
+.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, Highlight 35%, transparent); } to { background: transparent; } }

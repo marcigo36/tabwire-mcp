@@ -1,0 +1,17 @@
+{
+  "name": "tabwire-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "tsc -b ../../packages/page ../../packages/collections",
+    "dev": "vite --port 5173 --strictPort",
+    "build": "tsc -b ../../packages/page ../../packages/collections && vite build"
+  },
+  "dependencies": {
+    "@tabwire/collections": "0.1.0",
+    "@tabwire/page": "0.1.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1"
+  }
+}

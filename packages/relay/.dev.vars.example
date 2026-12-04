@@ -1,0 +1,2 @@
+# Copy to .dev.vars for `wrangler dev`. Deployed relays keep this as a Worker secret.
+OWNER_PASSPHRASE=dev

@@ -1,0 +1,25 @@
+{
+  "name": "tabwire-mcp",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/page",
+    "packages/collections",
+    "packages/relay",
+    "examples/demo"
+  ],
+  "scripts": {
+    "build": "tsc -b packages/page packages/collections",
+    "typecheck": "tsc -b packages/page packages/collections && tsc -p packages/relay --noEmit",
+    "test": "vitest run",
+    "test:relay": "vitest run --project relay",
+    "dev:relay": "npm run dev -w @tabwire/relay",
+    "dev:demo": "npm run dev -w tabwire-demo"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT"
+}

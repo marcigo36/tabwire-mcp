@@ -1,0 +1,21 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "tabwire-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // global_fetch_strictly_public: required by workers-oauth-provider to fetch
+  // Client ID Metadata Documents safely.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "APP_HUB", "class_name": "AppHub" },
+      { "name": "OWNER", "class_name": "Owner" }
+    ]
+  },
+  // Migrations ship inside the package so re-deploys always apply them in order.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AppHub", "Owner"] }],
+  // The setup script replaces this id with the user's own namespace.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "observability": { "enabled": false },
+  "dev": { "port": 8787 }
+}
