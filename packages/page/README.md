@@ -26,7 +26,7 @@ tabwire.registerTool({
   execute: ({ title }) => recipes.add({ title }),
 });
 
-document.querySelector("#connect").addEventListener("click", () => tabwire.openConnectDialog());
+document.querySelector("#connect")?.addEventListener("click", () => tabwire.openConnectDialog());
 ```
 
 The connect dialog does the rest. It asks for the relay address, connects this browser with the owner passphrase, and shows the MCP address the user adds to their AI app.
@@ -39,6 +39,8 @@ The AI reads your tool's name, description and schema, and nothing else. A few h
 - **Use a precise schema.** `required`, `enum`, `minimum` and `maximum` all help, and the relay rejects arguments that don't match before your code runs.
 - **Return something useful.** The new state, an id, or a short confirmation. Keep results small: anything over about 90,000 characters is refused.
 - **Throw on failure, with a message the AI can act on.** `throw new Error("no character called Ayla")` reaches it as an error result, and it can retry.
+- **Respect `signal`.** Each call runs at most once, and has a time limit. When it's up (or the AI gives up), `context.signal` aborts. Pass it to `fetch`, and check it right before you write: a write after it fired may land after the AI was told the call may not have taken effect.
+- **Saving to a server? Store `callId`.** `context.callId` is unique per call and never runs twice. Saved with the write, it lets your server refuse a duplicate, even across a page reload.
 - **Mark what's risky.** `annotations: { destructiveHint: true }` tells the AI a tool can't be taken back, and `readOnlyHint: true` that it only reads. AI apps and their users' settings use these to decide when to ask before a call. Tabwire itself shows no prompts.
 
 ## `new Tabwire(options)`
@@ -52,6 +54,7 @@ The AI reads your tool's name, description and schema, and nothing else. A few h
 | `strings` | English | Replaces any text in the dialog. See [Translating](#translating). |
 | `storage` | `localStorage` | Where the relay address and this browser's token are kept. |
 | `autoConnect` | `true` | Connect on page load when this browser is already connected. |
+| `beforeAgentCall` | | Runs before every AI call; throw to refuse it. See [Before each AI call](#before-each-ai-call). |
 | `reloadWhenStuck` | `false` | Reload the page when the browser can't open a connection at all, a WebKit bug after waking from the background. Only for pages that lose nothing on reload. |
 
 ## Tools
@@ -82,21 +85,42 @@ Tools can come and go at any time. The relay always has the current list, and th
 | You return | The AI gets |
 | --- | --- |
 | a string | that text |
-| an object or array | the JSON as text, and an object also as `structuredContent` |
+| an object | the JSON as text (shortened only past 40,000 characters), and as `structuredContent` |
+| an array, number or boolean | the JSON as text, in full; with an `outputSchema`, also as `structuredContent` (the text then shortened) |
 | nothing | "Done." |
 | a full MCP `CallToolResult` | that result, unchanged |
 | a thrown error | an error result: "The app reported an error: …" |
 
 `tabwire.callTool(name, args)` runs a tool directly, without the relay. It's handy in your own tests.
 
+## Already have an MCP server?
+
+Expose it as is. Write it with the official SDK, the way you would for stdio or HTTP, and hand it to Tabwire:
+
+```ts
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
+import { exposeMcpServer } from "@tabwire/page/mcp";
+import { z } from "zod";
+
+const server = new McpServer({ name: "recipes", version: "1.0.0" });
+server.registerTool("add_recipe", { description: "Add a recipe", inputSchema: { title: z.string() } }, ({ title }) => addRecipe(title));
+server.registerResource("recipe", new ResourceTemplate("recipe://{id}", { list: listRecipes }), {}, readRecipe);
+
+const stop = await exposeMcpServer(tabwire, server);
+```
+
+Tabwire connects to the server in memory and serves its **tools, resources, resource templates and prompts**, following its list changes. Calls still go through Tabwire: each runs at most once, `beforeAgentCall` sees it, and the time limit holds (`exposeMcpServer(tabwire, server, { timeoutMs })` sets it for the server's tools, reads and prompts). The relay lists resources from its cache, so when your resources change with your data, call `server.sendResourceListChanged()`, as MCP expects. Tool `_meta` (MCP Apps' UI link), `icons` and `execution` pass through. The server's handlers find Tabwire's call id under `_meta["io.tabwire/call-id"]` (`CALL_ID_META_KEY`). Completions, sampling, elicitation, logging and progress updates aren't carried.
+
+The MCP SDK is needed only for this entry point: install `@modelcontextprotocol/client` (and the server package you build with). `exposeMcpClient(tabwire, client)` does the same for a client already connected to a server elsewhere, over stdio or HTTP. Tabwire then owns the client: stopping closes it, and if its connection closes on its own, the server's tools and resources are withdrawn at once. To reconnect, connect a new client and call `exposeMcpClient` again. Tools registered with `registerTool` and an exposed server can live side by side; one MCP server per page.
+
 ## Before each AI call
 
-`beforeAgentCall` runs before every call from an AI, ahead of the tool. Use it to show that an AI is working, close an open editor, or ask the user. Throw to refuse the call: the tool doesn't run, and the AI gets your message, so say why and what would help.
+`beforeAgentCall` runs before every call from an AI, ahead of the tool (and before resource reads and prompts from an [exposed MCP server](#already-have-an-mcp-server)). Use it to show that an AI is working, close an open editor, or ask the user. Throw to refuse the call: the tool doesn't run, and the AI gets your message, so say why and what would help. To ask the user, show your own dialog and wait for it; don't use `confirm()`, which blocks the page so it can't answer the relay, and other calls then reconnect.
 
 ```ts
 const tabwire = new Tabwire({
   app: "recipes",
-  beforeAgentCall: ({ tool, client, readOnly }) => {
+  beforeAgentCall: ({ kind, name, client, readOnly }) => {
     showBadge(`${client.name} is working…`);
     if (!readOnly && editorIsOpen()) {
       throw new Error("The user is editing a recipe. Ask them to close the editor, then try again.");
@@ -105,7 +129,7 @@ const tabwire = new Tabwire({
 });
 ```
 
-`readOnly` is true only for tools marked `annotations: { readOnlyHint: true }`; treat anything else as a change. Time spent here counts against the call's timeout (20 s by default), so if you ask the user, raise the tool's `timeoutMs`.
+`kind` is `"tool"`, `"resource"` or `"prompt"`, and `name` the tool or prompt name, or the resource URI. `readOnly` is true for reads: tools marked `annotations: { readOnlyHint: true }`, and every non-tool call; treat any other tool as a change. Time spent here counts against the call's timeout (20 s by default), so if you ask the user, raise the tool's `timeoutMs`. If the call times out while you're asking, `signal` is aborted and the tool doesn't run, even if the user then says yes.
 
 ## Connection state
 
@@ -124,9 +148,12 @@ tabwire.subscribe(({ status }) => {
 | `connected` | Ready. `connector` holds the MCP address to add to an AI app. |
 | `unreachable` | The relay isn't answering. Retrying. |
 | `in-use-elsewhere` | Another tab or browser has this app's connection. The dialog offers **Use here**. |
-| `relay-outdated` | The relay is older than this library needs. The dialog shows the update command. |
+| `relay-outdated` | The relay is older than this library needs. The dialog shows the update command, and checks again when it's opened. |
+| `disconnected` | Your app called `disconnect()`. `connect()` or `takeOver()` connects again. |
 
-`openConnectDialog()` opens the dialog. Call it straight from a click handler: the passphrase window is a popup, and browsers only allow popups that start from a tap or click.
+`notice` adds a detail for the dialog: `"stuck"` (a reload helps, an iOS Safari bug), `"rejected"` (the relay no longer knows this browser), `"popup-blocked"`, or `"too-large"` with `unreachable` (your tools, resources and prompts are over the 1 MB the relay keeps; nothing retries until they're fewer).
+
+`openConnectDialog()` opens the dialog, from a button or from your own code. The passphrase window it opens is a popup, which browsers allow only from a tap, so it opens from the dialog's own Connect button.
 
 `destroy()` disconnects and removes everything the instance added to the page. Call it if you create a `Tabwire` somewhere that can go away, like a component.
 
@@ -157,6 +184,10 @@ function RecipeList({ recipes }) {
 }
 ```
 
+Tool names are per page: if two mounted components register the same name, the later one wins, and unmounting it removes the tool. Register each tool in one place.
+
+Tools registered after the page connects reach the relay a moment later. If they mount late (after data loads, say), a reload can briefly offer fewer tools, and a call waiting for the tab may be told its tool is gone and to list the tools again. To avoid that, create the Tabwire with `autoConnect: false` and call `tabwire.connect()` once your tools are registered.
+
 ## Translating
 
 Every piece of UI text lives in one table. Override any of it:
@@ -172,13 +203,15 @@ The keys and English defaults are in [`src/strings.ts`](src/strings.ts).
 
 ## Content Security Policy
 
-If your app sets `connect-src`, allow the relay. Personal relays run on `workers.dev`:
+The connect dialog's styles use a constructed stylesheet, so a strict `style-src` doesn't affect them. If your app sets `connect-src`, allow the relay. Personal relays run on `workers.dev`:
 
 ```
 connect-src 'self' https://*.workers.dev wss://*.workers.dev;
 ```
 
 In development, add `http://localhost:8787 ws://localhost:8787`.
+
+If your app sends `Cross-Origin-Opener-Policy`, use `same-origin-allow-popups`. With `same-origin` (helmet's default, for example), the passphrase window loses its link to your page and can't hand back the connection.
 
 ## Phones and tablets
 

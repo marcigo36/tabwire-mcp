@@ -3,12 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "tsc -b ../../packages/page ../../packages/collections",
+    "predev": "tsc -b ../../packages/page",
     "dev": "vite --port 5173 --strictPort",
-    "build": "tsc -b ../../packages/page ../../packages/collections && vite build"
+    "build": "tsc -b ../../packages/page && vite build"
   },
   "dependencies": {
-    "@tabwire/collections": "0.1.0",
     "@tabwire/page": "0.1.0"
   },
   "devDependencies": {

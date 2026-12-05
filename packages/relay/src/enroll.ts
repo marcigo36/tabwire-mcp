@@ -1,7 +1,7 @@
 import { LOOPBACK_HOSTS, isRecord, isValidAppId } from "@tabwire/page/protocol";
 import { hubFor, ownerOf, type Env } from "./env";
 import { escapeHtml, htmlPage, messagePage, newNonce, scriptJson } from "./html";
-import { passphraseRefusal } from "./owner";
+import { passphraseRefusal, MAX_PASSPHRASE_CHARS } from "./owner";
 
 /**
  * Browser enrollment (spec: "Enrolling a browser"). The page opens
@@ -113,7 +113,7 @@ async function enrollSubmit(request: Request, env: Env, url: URL): Promise<Respo
   if (typeof origin !== "string" || !isWebOrigin(origin)) return jsonError("Invalid page origin", 400);
   if (typeof passphrase !== "string" || !passphrase) return jsonError("Enter the passphrase", 400);
 
-  const check = await ownerOf(env).checkPassphrase(passphrase);
+  const check = passphrase.length > MAX_PASSPHRASE_CHARS ? ({ ok: false, reason: "wrong" } as const) : await ownerOf(env).checkPassphrase(passphrase);
   if (!check.ok) {
     const { message, status } = passphraseRefusal(check);
     return jsonError(message, status);

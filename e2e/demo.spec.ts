@@ -19,7 +19,8 @@ async function connectThroughDialog(page: Page) {
   await popup.getByLabel("Owner passphrase").fill(devPassphrase());
   await popup.getByRole("button", { name: "Connect", exact: true }).click();
 
-  await expect(dialog.getByText("Connected to your relay")).toBeVisible();
+  await expect(dialog.getByText("● Connected to your relay")).toBeVisible();
+  await expect(dialog.getByRole("status")).toHaveText("Connected to your relay"); // announced to screen readers
   await expect(dialog.getByText(`${RELAY}/s/${APP}/mcp`)).toBeVisible();
   return dialog;
 }
@@ -39,7 +40,7 @@ test("an AI client edits the app through the connect dialog's connection, and ag
   const client = await mcpClient();
   const { tools } = await client.listTools();
   expect(tools.map((t) => t.name)).toEqual(
-    expect.arrayContaining(["list_characters", "get_character", "update_character", "undo_last_change", "level_up"]),
+    expect.arrayContaining(["list_characters", "get_character", "update_character", "level_up"]),
   );
 
   const levelled = await client.callTool({ name: "level_up", arguments: { id: "ayla" } });
@@ -49,18 +50,15 @@ test("an AI client edits the app through the connect dialog's connection, and ag
   // A reload reconnects on its own: the token stays in the browser, no dialog needed.
   await page.reload();
   await expect(page.getByRole("button", { name: "AI connected" })).toBeVisible();
-  const read = (await client.callTool({ name: "get_character", arguments: { id: "ayla" } })).structuredContent as { version: string; item: { level: number } };
-  expect(read.item.level).toBe(4);
+  const read = (await client.callTool({ name: "get_character", arguments: { id: "ayla" } })).structuredContent as { level: number };
+  expect(read.level).toBe(4);
 
   const notes = await client.callTool({
     name: "update_character",
-    arguments: { id: "ayla", version: read.version, patch: [{ op: "replace", path: "/notes", value: "Leveled up by an AI." }] },
+    arguments: { id: "ayla", notes: "Leveled up by an AI." },
   });
   expect(notes.isError).toBeFalsy();
   await expect(page.getByText("Leveled up by an AI.")).toBeVisible();
-
-  await client.callTool({ name: "undo_last_change", arguments: {} });
-  await expect(page.getByText("Leveled up by an AI.")).toHaveCount(0);
   await client.close();
 });
 

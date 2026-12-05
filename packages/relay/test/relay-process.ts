@@ -16,7 +16,7 @@ export async function startRelay(port: number, passphrase: string, stateDir: str
   const child: ChildProcess = spawn(
     "npx",
     ["wrangler", "dev", "--port", String(port), "--persist-to", join(stateDir, "state"), "--env-file", envFile, "--show-interactive-dev-session=false"],
-    { cwd: relayDir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NO_COLOR: "1" } },
+    { cwd: relayDir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NO_COLOR: "1" }, shell: process.platform === "win32" },
   );
   let log = "";
   child.stdout?.on("data", (d) => (log += d));

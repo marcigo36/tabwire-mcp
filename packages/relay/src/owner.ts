@@ -10,12 +10,16 @@ const MAX_FAILURES = 10;
  * keeps a stranger from using them up and blocking sign-ins and token refreshes.
  */
 const REGISTRATIONS_PER_DAY = 100;
+const ASSERTION_KEEP_MS = 61 * 60_000;
 
 export type PassphraseCheck =
   | { ok: true }
   | { ok: false; reason: "wrong" }
   | { ok: false; reason: "locked"; retryAfterSec: number }
   | { ok: false; reason: "not-configured" };
+
+/** No passphrase is this long; longer input is refused before it's sent to the Owner or hashed. */
+export const MAX_PASSPHRASE_CHARS = 1_024;
 
 /** What to tell the person typing the passphrase when it's refused, and the HTTP status. */
 export function passphraseRefusal(check: Exclude<PassphraseCheck, { ok: true }>): { message: string; status: number } {
@@ -42,7 +46,26 @@ export class Owner extends DurableObject<Env> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS failures (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS registrations (day TEXT PRIMARY KEY, n INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS assertions (key TEXT PRIMARY KEY, until INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS assertions_until ON assertions (until);
     `);
+  }
+
+  /**
+   * The OAuth library's replay check for a client assertion (a signed JWT some
+   * clients sign in with), kept here instead of in KV: anyone can mint assertions,
+   * and each would cost one of KV's 1,000 daily writes. Checks and records in one
+   * step, so two requests can't both pass with the same assertion. True when the
+   * assertion was seen before and must be refused.
+   * Every query uses an index, so the cost doesn't grow with the records kept.
+   */
+  claimAssertion(key: string): boolean {
+    const now = Date.now();
+    this.sql.exec("DELETE FROM assertions WHERE until < ?", now);
+    if (this.sql.exec("SELECT 1 FROM assertions WHERE key = ?", key).toArray().length > 0) return true;
+    // Kept as long as an assertion can live: the library allows an hour, plus a minute of clock skew.
+    this.sql.exec("INSERT INTO assertions (key, until) VALUES (?, ?)", key, now + ASSERTION_KEEP_MS);
+    return false;
   }
 
   /** Counts one client registration; false once today's are used up (UTC days). */

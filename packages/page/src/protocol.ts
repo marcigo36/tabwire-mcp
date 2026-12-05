@@ -21,6 +21,12 @@ export const DEFAULT_CALL_TIMEOUT_MS = 20_000;
 /** A call not acknowledged within this time means the socket is dead; the relay drops it and tries again. */
 export const CALL_ACK_TIMEOUT_MS = 4_000;
 export const MAX_CALL_TIMEOUT_MS = 120_000;
+/**
+ * The page runs a call only if `run` arrives within this long after it sent its
+ * `ack`, measured on its own clock. A `run` that sat in a frozen tab is refused,
+ * so a call can't start after the relay has answered the AI.
+ */
+export const RUN_WINDOW_MS = 5_000;
 
 /** App ids appear in URLs and Durable Object names. */
 export const APP_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -57,7 +63,74 @@ export interface ToolSpec {
   annotations?: ToolAnnotations;
   /** Per-call timeout, capped at {@link MAX_CALL_TIMEOUT_MS}. */
   timeoutMs?: number;
+  /** Passed through to the AI client as MCP declares them (MCP Apps use `_meta.ui`). */
+  _meta?: JsonObject;
+  icons?: JsonValue[];
+  execution?: JsonObject;
 }
+
+/** A resource the AI can read, as MCP lists it (`uri`, `name`, and optionally `title`, `description`, `mimeType`, …). */
+export interface ResourceSpec extends JsonObject {
+  uri: string;
+  name: string;
+}
+
+/** A family of resources addressed by an RFC 6570 URI template, as MCP lists it. */
+export interface ResourceTemplateSpec extends JsonObject {
+  uriTemplate: string;
+  name: string;
+}
+
+/** A prompt the user can pick in their AI app, as MCP lists it (`name`, optional `arguments`, …). */
+export interface PromptSpec extends JsonObject {
+  name: string;
+}
+
+/**
+ * Everything the page offers. The relay keeps the last one, so AI clients can list
+ * it while every tab is closed. Resources and prompts come from an
+ * MCP server exposed with `@tabwire/page/mcp`.
+ */
+export interface Catalog {
+  tools: ToolSpec[];
+  resources: ResourceSpec[];
+  resourceTemplates: ResourceTemplateSpec[];
+  prompts: PromptSpec[];
+  /** Time limit for resource reads and prompts, in ms (default 20 s, at most 120 s). */
+  readTimeoutMs?: number;
+  /** The exposed MCP server's own instructions, passed on to AI clients after the relay's. */
+  instructions?: string;
+}
+
+/** Longest `instructions` a catalog carries. */
+export const MAX_INSTRUCTIONS_CHARS = 4_000;
+
+/** An MCP content block of a known type with the fields that type requires. */
+export function isContentBlock(block: unknown): boolean {
+  if (!isRecord(block) || typeof block.type !== "string") return false;
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string";
+    case "image":
+    case "audio":
+      return typeof block.data === "string" && typeof block.mimeType === "string";
+    case "resource":
+      return isRecord(block.resource) && typeof block.resource.uri === "string";
+    case "resource_link":
+      return typeof block.uri === "string" && typeof block.name === "string";
+    default:
+      return false;
+  }
+}
+
+/** Caps on a catalog; the relay drops what's beyond them. */
+export const MAX_TOOLS = 200;
+export const MAX_RESOURCES = 500;
+export const MAX_RESOURCE_TEMPLATES = 100;
+export const MAX_PROMPTS = 200;
+
+/** MCP methods the relay forwards to the page. Everything else it answers itself. */
+export type CallMethod = "tools/call" | "resources/read" | "prompts/get";
 
 export type ContentBlock =
   | { type: "text"; text: string }
@@ -67,8 +140,10 @@ export type ContentBlock =
 /** The MCP `CallToolResult`, as the page produces it. */
 export interface CallToolResult {
   content: ContentBlock[];
-  structuredContent?: JsonObject;
+  /** Usually an object; any JSON value when the tool's outputSchema says so. */
+  structuredContent?: JsonValue;
   isError?: boolean;
+  _meta?: JsonObject;
 }
 
 export interface CallingClient {
@@ -85,7 +160,7 @@ export interface HelloMessage {
   protocol: number;
   app: string;
   token: string;
-  tools: ToolSpec[];
+  catalog: Catalog;
   title: string;
   library: { name: string; version: string };
   /**
@@ -102,21 +177,38 @@ export interface HelloMessage {
   takeOver: boolean;
 }
 
-export interface ToolsMessage {
-  type: "tools";
-  tools: ToolSpec[];
+/** The catalog changed (a tool registered, the MCP server's lists changed). */
+export interface CatalogMessage {
+  type: "catalog";
+  catalog: Catalog;
 }
 
-/** Sent the moment a call arrives, before the tool runs; proves the socket is alive. */
+/**
+ * The answer to an offered call: what this page knows about that id.
+ * - "new": never seen it; ready to run it when `run` arrives (within {@link RUN_WINDOW_MS}).
+ * - "running": started it; the result follows.
+ * - "refused": this page acknowledged it and will never run it (its `run` came too late,
+ *   or never came). The relay may start over with a new id.
+ * - "unknown": first heard of it from an asking offer, so `run` went to an earlier load of
+ *   this tab. Whether it ran there can't be known.
+ * A page that already finished the call sends its `result` instead.
+ */
 export interface AckMessage {
   type: "ack";
   id: string;
+  state: "new" | "running" | "refused" | "unknown";
 }
 
+/**
+ * How a call ended. A tool call always has a `result` (a `CallToolResult`, with
+ * `isError` for failures). Other methods have the MCP result, or an `error` the
+ * relay returns to the AI client as a JSON-RPC error.
+ */
 export interface ResultMessage {
   type: "result";
   id: string;
-  result: CallToolResult;
+  result?: JsonObject;
+  error?: { code: number; message: string };
 }
 
 /** "Forget this browser": the relay deletes this socket's enrollment and closes it. */
@@ -124,12 +216,12 @@ export interface ForgetMessage {
   type: "forget";
 }
 
-export type PageMessage = HelloMessage | ToolsMessage | AckMessage | ResultMessage | ForgetMessage;
+export type PageMessage = HelloMessage | CatalogMessage | AckMessage | ResultMessage | ForgetMessage;
 
 // ── Relay → page ─────────────────────────────────────────────────────────────
 
 /** "in-use": another tab holds the connection; the hello didn't ask to take over. */
-export type WelcomeRejection = "bad-token" | "unsupported-protocol" | "bad-hello" | "in-use";
+export type WelcomeRejection = "bad-token" | "unsupported-protocol" | "bad-hello" | "in-use" | "too-large";
 
 export interface WelcomeMessage {
   type: "welcome";
@@ -141,22 +233,43 @@ export interface WelcomeMessage {
   connector: string;
 }
 
+/**
+ * An offer, never an order: the page answers with `ack` (or the result, if it
+ * already ran this id) and runs nothing until `run` arrives. The relay offers the
+ * same id again after a socket drops, to learn what happened to it.
+ */
 export interface CallMessage {
   type: "call";
   id: string;
-  name: string;
-  arguments: JsonObject;
+  /** The MCP method, and its params as the AI client sent them (for tools/call: `name` and `arguments`). */
+  method: CallMethod;
+  params: JsonObject;
   client: CallingClient;
+  /** The page aborts the tool's signal after this long, counted from `run`. */
   timeoutMs: number;
+  /**
+   * `run` already went out for this id: the relay is asking what happened. A page
+   * that doesn't know the id answers "unknown", never "new".
+   */
+  asking?: boolean;
 }
 
-/** The relay gave up on a call (timeout, client went away); the page should drop it. */
+/**
+ * Go ahead with a call this socket acknowledged as "new". Sent at most once per
+ * id, only while the relay still waits for the call.
+ */
+export interface RunMessage {
+  type: "run";
+  id: string;
+}
+
+/** The relay gave up on a call (timeout, the AI client went away): don't start it, or stop it. */
 export interface CancelMessage {
   type: "cancel";
   id: string;
 }
 
-export type RelayMessage = WelcomeMessage | CallMessage | CancelMessage;
+export type RelayMessage = WelcomeMessage | CallMessage | RunMessage | CancelMessage;
 
 /** WebSocket close codes the relay uses (4000–4999 is the application range). */
 export const CloseCode = {
@@ -167,6 +280,8 @@ export const CloseCode = {
   /** Another tab holds the connection. */
   InUse: 4423,
   Unresponsive: 4408,
+  /** The owner passphrase changed: the page reconnects, and its old token is refused. */
+  PassphraseChanged: 4403,
   ProtocolError: 4400,
   TooLarge: 4413,
 } as const;

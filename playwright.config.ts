@@ -21,14 +21,14 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `npm run build -w tabwire-relay && rm -rf "${TABWIRE_HOME}" && node packages/cli/dist/cli.js dev --port ${new URL(RELAY).port}`,
+      command: `npm run build -w tabwire-relay && node -e "require('node:fs').rmSync(process.argv[1], { recursive: true, force: true })" "${TABWIRE_HOME}" && node packages/cli/dist/cli.js dev --port ${new URL(RELAY).port}`,
       url: `${RELAY}/v1/info`,
       env: { TABWIRE_HOME, NO_COLOR: "1" },
       timeout: 120_000,
       reuseExistingServer: false,
     },
     {
-      command: `npx tsc -b packages/page packages/collections && cd examples/demo && npx vite --port ${new URL(DEMO).port} --strictPort --bypass-lock`,
+      command: `npx tsc -b packages/page && cd examples/demo && npx vite --port ${new URL(DEMO).port} --strictPort --bypass-lock`,
       url: DEMO,
       timeout: 120_000,
       reuseExistingServer: false,

@@ -11,7 +11,15 @@ export const yellow = paint(33, 39);
 export const cyan = paint(36, 39);
 export const accent = paint(94, 39);
 
-export const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
+/**
+ * Someone at a keyboard can answer questions. Decided by the input alone: output
+ * piped to a log (`… | tee log`) still has a person typing.
+ */
+export const interactive = process.stdin.isTTY === true;
+/** Where questions go: the terminal, even when the regular output is piped away. */
+const promptOut = process.stdout.isTTY ? process.stdout : process.stderr;
+/** Spinners only on a terminal: in a log they'd be noise. */
+const animated = process.stdout.isTTY === true;
 
 export function log(text = ""): void {
   process.stdout.write(`${text}\n`);
@@ -46,6 +54,8 @@ export class UserError extends Error {
   constructor(
     message: string,
     readonly details?: string,
+    /** The process exit code: 1, or 130 for a cancel (as after Ctrl+C). */
+    readonly exitCode = 1,
   ) {
     super(message);
   }
@@ -55,10 +65,10 @@ export class UserError extends Error {
 export async function step<T>(label: string, work: () => Promise<T>, done?: (value: T) => string): Promise<T> {
   const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
   let frame = 0;
-  const timer = interactive
+  const timer = animated
     ? setInterval(() => process.stdout.write(`\r  ${accent(frames[frame++ % frames.length]!)} ${label}`), 80)
     : undefined;
-  if (!interactive) log(`  … ${label}`);
+  if (!animated) log(`  … ${label}`);
   try {
     const value = await work();
     if (timer) process.stdout.write("\r\x1b[2K");
@@ -74,9 +84,15 @@ export async function step<T>(label: string, work: () => Promise<T>, done?: (val
 }
 
 export async function ask(question: string): Promise<string> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const rl = createInterface({ input: process.stdin, output: promptOut });
   try {
-    return (await rl.question(`  ${accent("?")} ${question} `)).trim();
+    // Ctrl+C, or the input closing, cancels: without this the process would just end with code 0.
+    return await new Promise<string>((resolve, reject) => {
+      const cancel = () => reject(new UserError("Cancelled.", undefined, 130));
+      rl.once("SIGINT", cancel);
+      rl.once("close", cancel);
+      rl.question(`  ${accent("?")} ${question} `).then((answer) => resolve(answer.trim()), reject);
+    });
   } finally {
     rl.close();
   }
@@ -88,7 +104,8 @@ export async function confirm(question: string): Promise<boolean> {
 
 /** Reads a line without echoing it. */
 export async function askSecret(question: string): Promise<string> {
-  const { stdin, stdout } = process;
+  const { stdin } = process;
+  const stdout = promptOut;
   stdout.write(`  ${accent("?")} ${question} `);
   if (!stdin.isTTY) throw new UserError("Can't ask for a secret without a terminal.");
   stdin.setRawMode(true);
@@ -102,7 +119,9 @@ export async function askSecret(question: string): Promise<string> {
       stdin.pause();
       stdout.write("\n");
     };
-    const onData = (chunk: string) => {
+    const onData = (raw: string) => {
+      // Arrow keys and the like arrive as escape sequences: drop them, don't type their letters.
+      const chunk = raw.replace(/\u001b(\[[0-9;?]*[ -\/]*[@-~]|O.|.)/g, "");
       for (const char of chunk) {
         if (char === "\r" || char === "\n") {
           finish();
@@ -110,11 +129,12 @@ export async function askSecret(question: string): Promise<string> {
         }
         if (char === "\u0003") {
           finish();
-          return reject(new UserError("Cancelled."));
+          return reject(new UserError("Cancelled.", undefined, 130));
         }
         if (char === "\u007f" || char === "\b") {
           if (value) {
-            value = value.slice(0, -1);
+            // By character, not UTF-16 unit: an emoji is one keystroke.
+            value = Array.from(value).slice(0, -1).join("");
             stdout.write("\b \b");
           }
         } else if (char >= " ") {
@@ -129,8 +149,8 @@ export async function askSecret(question: string): Promise<string> {
 
 /** Picks one of several options by number. */
 export async function choose<T>(question: string, options: T[], label: (option: T) => string): Promise<T> {
-  log(`  ${accent("?")} ${question}`);
-  options.forEach((option, i) => log(`    ${dim(`${i + 1}.`)} ${label(option)}`));
+  promptOut.write(`  ${accent("?")} ${question}\n`);
+  options.forEach((option, i) => promptOut.write(`    ${dim(`${i + 1}.`)} ${label(option)}\n`));
   for (;;) {
     const answer = Number(await ask(`Choose 1–${options.length}:`));
     const picked = options[answer - 1];

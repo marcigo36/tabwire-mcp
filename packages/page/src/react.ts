@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import type { PageTool, Tabwire, TabwireState } from "./tabwire";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+
+/** useLayoutEffect in the browser; plain useEffect during server rendering, where layout effects warn. */
+const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+import type { PageTool, Tabwire, TabwireState } from "./tabwire.js";
 
 /**
  * The connection state, re-rendering on change.
@@ -11,7 +14,13 @@ import type { PageTool, Tabwire, TabwireState } from "./tabwire";
  */
 export function useTabwire(tw: Tabwire): TabwireState {
   const subscribe = useCallback((onChange: () => void) => tw.subscribe(onChange), [tw]);
-  return useSyncExternalStore(subscribe, () => tw.getState(), () => tw.getState());
+  // What a server renders: it has no localStorage, so it never knows this browser's relay or enrollment.
+  // Hydration uses the same, then switches to the browser's real state.
+  const serverState = useMemo<TabwireState>(() => {
+    const relay = tw.relayIsFixed ? tw.relay : undefined;
+    return relay ? { status: "needs-enrollment", relay } : { status: "needs-relay" };
+  }, [tw]);
+  return useSyncExternalStore(subscribe, () => tw.getState(), () => serverState);
 }
 
 /**
@@ -21,7 +30,10 @@ export function useTabwire(tw: Tabwire): TabwireState {
  */
 export function useTabwireTool<Args = any>(tw: Tabwire, tool: PageTool<Args>): void {
   const latest = useRef(tool);
-  latest.current = tool;
+  // Updated after render commits, not during it: a render React throws away must not leak its closure.
+  useBrowserLayoutEffect(() => {
+    latest.current = tool;
+  });
   const { execute: _execute, ...shape } = tool;
   const key = JSON.stringify(shape);
 

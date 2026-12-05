@@ -1,5 +1,6 @@
-import { fill } from "./strings";
-import type { Tabwire, TabwireState } from "./tabwire";
+import { LOOPBACK_HOSTS } from "./protocol.js";
+import { fill } from "./strings.js";
+import type { Tabwire, TabwireState } from "./tabwire.js";
 
 const CSS = `
   :host { all: initial; }
@@ -24,7 +25,8 @@ const CSS = `
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.link { border: none; padding: 0; font-weight: 400; color: var(--accent); text-decoration: underline; }
   button.icon { border: none; padding: 4px 8px; font-size: 18px; line-height: 1; }
-  button:disabled { opacity: .5; cursor: default; }
+  button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 `;
 
 type Child = Node | string | false | null | undefined;
@@ -38,22 +40,51 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEle
   return el;
 }
 
-function mount(): { dialog: HTMLDialogElement; remove: () => void } {
+function mount(): { root: ShadowRoot; dialog: HTMLDialogElement; remove: () => void } {
   const host = document.createElement("tabwire-dialog");
   const root = host.attachShadow({ mode: "open" });
-  root.append(h("style", { textContent: CSS }));
+  // A constructed stylesheet isn't subject to the page's style-src policy; an inline <style> is.
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CSS);
+    root.adoptedStyleSheets = [sheet];
+  } catch {
+    root.append(h("style", { textContent: CSS }));
+  }
   const dialog = h("dialog");
+  dialog.setAttribute("aria-labelledby", "tabwire-title");
   root.append(dialog);
   document.body.append(host);
-  return { dialog, remove: () => host.remove() };
+  return { root, dialog, remove: () => host.remove() };
 }
 
-function copyButton(tw: Tabwire, text: string): HTMLButtonElement {
+function isLoopback(relay: string | undefined): boolean {
+  if (!relay) return false;
+  try {
+    return LOOPBACK_HOSTS.includes(new URL(relay).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** The Worker name in a workers.dev address (https://<name>.<account>.workers.dev), if it is one. */
+function workersDevName(relay: string | undefined): string | undefined {
+  if (!relay) return undefined;
+  try {
+    const host = new URL(relay).hostname;
+    return host.endsWith(".workers.dev") && host.split(".").length === 4 ? host.split(".")[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function copyButton(tw: Tabwire, text: string, announce: (message: string) => void): HTMLButtonElement {
   const button = h("button", { type: "button", textContent: tw.strings.copy });
   button.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(text);
       button.textContent = tw.strings.copied;
+      announce(tw.strings.copied);
       setTimeout(() => (button.textContent = tw.strings.copy), 1500);
     } catch {
       // clipboard blocked: the text stays selectable
@@ -62,29 +93,52 @@ function copyButton(tw: Tabwire, text: string): HTMLButtonElement {
   return button;
 }
 
-/** The connect dialog: one view per status, re-rendered on every state change. */
+/**
+ * The connect dialog: one view per status. It's rebuilt only when something it
+ * shows changes, and keeps keyboard focus on the same control when it is.
+ */
 export class ConnectDialog {
+  private readonly root: ShadowRoot;
   private readonly dialog: HTMLDialogElement;
+  /** Announces status changes to screen readers. Never re-attached: a live region that moves can go silent. */
+  private readonly live: HTMLParagraphElement;
+  /** Where each render goes, next to the live region. */
+  private readonly content: HTMLDivElement;
   private readonly unmount: () => void;
   private readonly unsubscribe: () => void;
   private editingRelay = false;
   private relayError: string | undefined;
   /** What the user typed, kept across re-renders. */
   private relayDraft: string | undefined;
+  /** The relay address is being checked: Continue stays disabled. */
+  private submitting = false;
+  /** What the last render showed, to skip renders that would change nothing. */
+  private shown = "";
+  private shownView = "";
 
   constructor(private readonly tw: Tabwire) {
-    const { dialog, remove } = mount();
+    const { root, dialog, remove } = mount();
+    this.root = root;
     this.dialog = dialog;
     this.unmount = remove;
+    this.live = h("p", { class: "sr-only", role: "status" });
+    this.content = h("div");
+    this.dialog.replaceChildren(this.content, this.live);
     this.dialog.addEventListener("close", () => {
       this.editingRelay = false;
       this.relayError = undefined;
       this.relayDraft = undefined;
+      this.shown = "";
+      this.shownView = "";
     });
     this.unsubscribe = tw.subscribe(() => {
       if (this.dialog.open) this.render();
     });
   }
+
+  private readonly announce = (message: string) => {
+    this.live.textContent = message;
+  };
 
   destroy(): void {
     this.unsubscribe();
@@ -92,19 +146,65 @@ export class ConnectDialog {
   }
 
   open(): void {
-    this.render();
+    // Shown first, then rendered as a new view: the field or the main button gets the focus, not ×.
     if (!this.dialog.open) this.dialog.showModal();
-    if (this.tw.getState().status === "unreachable") void this.tw.connect();
+    this.shownView = "";
+    this.render(true);
+    // Opening the dialog is a good moment to look again: the relay may be back, updated, or the
+    // app's catalog trimmed since.
+    const { status } = this.tw.getState();
+    if (status === "unreachable" || status === "relay-outdated") void this.tw.connect();
   }
 
-  private render(): void {
+  private render(force = false): void {
     const s = this.tw.strings;
     const state = this.tw.getState();
+    const view = state.status === "needs-relay" || this.editingRelay ? "relay" : state.status;
+    const shown = JSON.stringify([view, state.notice, state.relay, state.connector, this.relayError, this.submitting]);
+    if (!force && shown === this.shown) return;
+    this.shown = shown;
+
+    const focused = (this.root.activeElement as HTMLElement | null)?.dataset.focus;
     const close = h("button", { type: "button", className: "icon", textContent: "×", title: s.close, ariaLabel: s.close });
+    close.dataset.focus = "close";
     close.addEventListener("click", () => this.dialog.close());
-    const body = h("div", { class: "body" }, h("header", {}, h("h2", { textContent: s.dialogTitle }), close));
+    const body = h("div", { class: "body" }, h("header", {}, h("h2", { id: "tabwire-title", textContent: s.dialogTitle }), close));
     body.append(...this.view(state));
-    this.dialog.replaceChildren(body);
+    this.content.replaceChildren(body);
+    for (const control of body.querySelectorAll<HTMLElement>("button, input")) control.dataset.focus ??= control.textContent || control.id;
+
+    const same = focused ? [...body.querySelectorAll<HTMLElement>("[data-focus]")].find((el) => el.dataset.focus === focused) : undefined;
+    if (view !== this.shownView || !same) {
+      if (view !== this.shownView) this.live.textContent = this.announcement(state);
+      this.shownView = view;
+      // A new view (or the focused control is gone): the field, else the main button, else Close.
+      (body.querySelector<HTMLElement>("input") ?? body.querySelector<HTMLElement>("button.primary") ?? close).focus();
+    } else {
+      same.focus();
+    }
+  }
+
+  /** One sentence for screen readers when the view changes. */
+  private announcement(state: TabwireState): string {
+    const s = this.tw.strings;
+    switch (state.status) {
+      case "connected":
+        return s.statusConnected;
+      case "connecting":
+        return s.statusConnecting;
+      case "unreachable":
+        return state.notice === "too-large" ? s.catalogTooLarge : s.statusUnreachable;
+      case "disconnected":
+        return s.statusDisconnected;
+      case "in-use-elsewhere":
+        return s.statusInUse;
+      case "relay-outdated":
+        return s.outdatedTitle;
+      case "needs-enrollment":
+        return s.enrollPrompt;
+      default:
+        return "";
+    }
   }
 
   private view(state: TabwireState): Node[] {
@@ -130,8 +230,8 @@ export class ConnectDialog {
         const connect = h("button", { type: "button", class: "primary", textContent: s.enrollButton });
         connect.addEventListener("click", () => this.tw.startEnrollment()); // must stay synchronous: popup
         const notice =
-          state.notice === "popup-blocked" ? h("p", { class: "bad", textContent: s.enrollPopupBlocked }) :
-          state.notice === "rejected" ? h("p", { class: "warn", textContent: s.enrollRejected }) : null;
+          state.notice === "popup-blocked" ? h("p", { class: "bad", textContent: s.enrollPopupBlocked, role: "alert" }) :
+          state.notice === "rejected" ? h("p", { class: "warn", textContent: s.enrollRejected, role: "alert" }) : null;
         const nodes: Node[] = [h("p", { textContent: s.enrollPrompt })];
         if (notice) nodes.push(notice);
         if (state.status === "enrolling") nodes.push(h("p", { class: "muted", textContent: s.enrollWaiting }));
@@ -143,7 +243,7 @@ export class ConnectDialog {
         if (state.notice === "stuck") {
           const reload = h("button", { type: "button", class: "primary", textContent: s.reload });
           reload.addEventListener("click", () => location.reload());
-          nodes.push(h("p", { class: "warn", textContent: s.statusStuck }), h("div", { class: "actions" }, reload));
+          nodes.push(h("p", { class: "warn", textContent: s.statusStuck, role: "alert" }), h("div", { class: "actions" }, reload));
         }
         nodes.push(...relayLine());
         return nodes;
@@ -153,7 +253,13 @@ export class ConnectDialog {
         useHere.addEventListener("click", () => this.tw.takeOver());
         return [h("p", { textContent: s.statusInUse }), h("div", { class: "actions" }, useHere), ...relayLine()];
       }
+      case "disconnected": {
+        const reconnect = h("button", { type: "button", class: "primary", textContent: s.reconnect });
+        reconnect.addEventListener("click", () => void this.tw.connect());
+        return [h("p", { textContent: s.statusDisconnected }), h("div", { class: "actions" }, reconnect), ...relayLine()];
+      }
       case "unreachable": {
+        if (state.notice === "too-large") return [h("p", { class: "warn", textContent: s.catalogTooLarge, role: "alert" }), ...relayLine()];
         const retry = h("button", { type: "button", class: "primary", textContent: s.retry });
         retry.addEventListener("click", () => void this.tw.connect());
         return [
@@ -164,11 +270,17 @@ export class ConnectDialog {
         ];
       }
       case "relay-outdated": {
-        const command = "npx tabwire-relay@latest deploy";
+        // A relay deployed under another name is updated under that name: its address starts with it.
+        // A relay on this computer is a `dev` relay: restarting it with the latest version updates it.
+        const name = workersDevName(state.relay);
+        const command = isLoopback(state.relay)
+          ? "npx tabwire-relay@latest dev"
+          : `npx tabwire-relay@latest deploy${name && name !== "tabwire-relay" ? ` --name ${name}` : ""}`;
         return [
           h("p", { class: "warn", textContent: s.outdatedTitle }),
           h("p", { textContent: s.outdatedHelp }),
-          h("div", { class: "copy-row" }, h("code", { textContent: command }), copyButton(this.tw, command)),
+          h("div", { class: "copy-row" }, h("code", { textContent: command }), copyButton(this.tw, command, this.announce)),
+          ...relayLine(),
         ];
       }
       case "connected": {
@@ -180,7 +292,7 @@ export class ConnectDialog {
         return [
           h("p", { class: "ok", textContent: `● ${s.statusConnected}` }),
           h("p", { textContent: s.connectorLabel }),
-          h("div", { class: "copy-row" }, h("code", { textContent: connector }), copyButton(this.tw, connector)),
+          h("div", { class: "copy-row" }, h("code", { textContent: connector }), copyButton(this.tw, connector, this.announce)),
           h("p", { class: "muted", textContent: s.connectorHelp }),
           h("div", { class: "actions" }, forget),
           ...relayLine(),
@@ -193,27 +305,33 @@ export class ConnectDialog {
 
   private relayView(): Node[] {
     const s = this.tw.strings;
-    const input = h("input", { type: "url", placeholder: s.relayPlaceholder, value: this.relayDraft ?? this.tw.relay ?? "", spellcheck: false });
+    // type="text": the browser's URL check would refuse addresses without https://, which are fine here.
+    const input = h("input", { id: "relay", type: "text", inputMode: "url", autocapitalize: "off", placeholder: s.relayPlaceholder, value: this.relayDraft ?? this.tw.relay ?? "", spellcheck: false });
+    input.setAttribute("aria-label", s.relayPrompt);
     input.addEventListener("input", () => (this.relayDraft = input.value));
+    // aria-disabled rather than disabled: a disabled button would drop keyboard focus while the address is checked.
     const save = h("button", { type: "submit", class: "primary", textContent: s.relaySave });
+    if (this.submitting) save.setAttribute("aria-disabled", "true");
     const error = this.relayError ? h("p", { class: "bad", textContent: this.relayError, role: "alert" }) : null;
     const form = h("form", {}, h("p", { textContent: s.relayPrompt }), input, error, h("p", { class: "muted", textContent: s.relayHelp }), h("div", { class: "actions" }, save));
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      save.disabled = true;
-      const problem = await this.tw.setRelay(input.value);
-      save.disabled = false;
+      if (this.submitting) return;
+      this.submitting = true;
+      this.render();
+      const problem = await this.tw.setRelay(this.relayDraft ?? input.value);
+      this.submitting = false;
+      // Closed while the address was checked: don't bring back an error the user never saw.
+      if (!this.dialog.open) return;
       if (problem) {
         this.relayError = problem === "invalid" ? s.relayInvalid : problem === "unreachable" ? s.relayUnreachable : s.relayNotARelay;
-        this.render();
-        return;
+      } else {
+        this.editingRelay = false;
+        this.relayError = undefined;
+        this.relayDraft = undefined;
       }
-      this.editingRelay = false;
-      this.relayError = undefined;
-      this.relayDraft = undefined;
       this.render();
     });
-    queueMicrotask(() => input.focus());
     return [form];
   }
 }

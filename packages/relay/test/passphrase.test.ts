@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { authorize, connectPage, enroll, openConsent } from "./helpers";
+import { authorize, connectPage, enroll, signIn } from "./helpers";
 import { startRelay, type RunningRelay } from "./relay-process";
 
 const PORT = 8796;
@@ -31,7 +31,8 @@ describe("changing the passphrase", () => {
     const page = connectPage(relay.url, app, body.token!);
     expect((await page.welcome).ok).toBe(true);
     page.close();
-    const claudeToken = await authorize(relay.url, app, "first-passphrase");
+    const tokens = await signIn(relay.url, app, "first-passphrase");
+    const claudeToken = tokens.access_token;
     expect(await mcpStatus(relay.url, app, claudeToken)).toBe(200);
 
     await relay.stop();
@@ -41,8 +42,14 @@ describe("changing the passphrase", () => {
     expect(await browser.welcome).toMatchObject({ ok: false, reason: "bad-token" });
     expect(await mcpStatus(relay.url, app, claudeToken)).toBe(401);
     expect((await enroll(relay.url, app, "first-passphrase")).status).toBe(401);
-    // The consent page no longer lists the browser enrolled with the old passphrase.
-    expect((await openConsent(relay.url, app)).html).toContain("No browser is connected to this app yet");
+    // Nor can the old grant be refreshed: the client has to sign in again.
+    const refresh = await fetch(`${relay.url}/s/${app}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: tokens.clientId, resource: tokens.resource }).toString(),
+    });
+    expect(refresh.status).toBe(400);
+    expect(((await refresh.json()) as { error: string }).error).toBe("invalid_grant");
 
     // The new passphrase connects both again.
     const fresh = await enroll(relay.url, app, "second-passphrase");

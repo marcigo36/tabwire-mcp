@@ -1,6 +1,6 @@
-import type { CallToolResult, CallingClient, JsonObject, ToolSpec } from "@tabwire/page/protocol";
+import type { CallMethod, CallToolResult, CallingClient, Catalog, JsonObject } from "@tabwire/page/protocol";
 import { keyedHash } from "./crypto";
-import type { AppHub } from "./hub";
+import type { AppHub, Answer, CallKeys } from "./hub";
 import type { Owner, PassphraseCheck } from "./owner";
 
 export interface Env {
@@ -58,15 +58,55 @@ export const RELAY_VERSION = 1;
  */
 export interface HubStub {
   fetch(request: Request): Promise<Response>;
-  describe(): Promise<{ title: string | undefined; tools: ToolSpec[] }>;
-  callTool(name: string, args: JsonObject, client: CallingClient, app: string): Promise<CallToolResult>;
+  describe(): Promise<{ title: string | undefined; catalog: Catalog }>;
+  /** `keys` name the call for cancelCall. */
+  callTool(keys: CallKeys, name: string, args: JsonObject, client: CallingClient, app: string, schema: string): Promise<CallToolResult>;
+  request(keys: CallKeys, method: Exclude<CallMethod, "tools/call">, params: JsonObject, client: CallingClient, app: string): Promise<Answer>;
+  cancelCall(key: string): Promise<void>;
   enroll(origin: string): Promise<string>;
-  enrolledOrigins(): Promise<string[]>;
 }
 
 export interface OwnerStub {
   checkPassphrase(input: string): Promise<PassphraseCheck>;
   allowRegistration(): Promise<boolean>;
+  claimAssertion(key: string): Promise<boolean>;
+}
+
+/** The OAuth library's key prefix for client-assertion replay records. */
+const ASSERTION_PREFIX = "client-assertion-jti:";
+
+/**
+ * OAUTH_KV as the OAuth library sees it. KV's free plan allows 1,000 writes and
+ * 1,000 deletes a day; once they're used up, sign-ins and token refreshes fail.
+ * Two library paths a stranger can trigger at will are taken off KV:
+ * - With clientIdMetadataDocumentFallback off, the relay never stores client
+ *   metadata documents ("cimd:" keys), yet the library deletes one whenever a
+ *   client's metadata URL answers 410. Those deletes are dropped.
+ * - Client assertions (signed JWTs a client can sign in with) each get a replay
+ *   record once their signature checks out, before the authorization code is
+ *   looked at; the client chooses its own keys, so anyone can mint them. The
+ *   check and the record are one atomic step in the Owner Durable Object: the
+ *   library's `get` claims the key, and its `put` that follows does nothing.
+ */
+export function withOAuthKv(env: Env): Env {
+  const kv = env.OAUTH_KV;
+  const owner = () => ownerOf(env);
+  const guarded = new Proxy(kv, {
+    get(target, prop) {
+      if (prop === "delete") return (key: string) => (key.startsWith("cimd:") ? Promise.resolve() : target.delete(key));
+      if (prop === "get") {
+        return (key: string, ...rest: unknown[]) =>
+          key.startsWith(ASSERTION_PREFIX) ? owner().claimAssertion(key).then((refused) => (refused ? "1" : null)) : (target.get as (...args: unknown[]) => unknown)(key, ...rest);
+      }
+      if (prop === "put") {
+        return (key: string, value: unknown, putOptions?: unknown) =>
+          key.startsWith(ASSERTION_PREFIX) ? Promise.resolve() : target.put(key, value as string, putOptions as KVNamespacePutOptions);
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...env, OAUTH_KV: guarded };
 }
 
 export function hubFor(env: Env, app: string): HubStub {

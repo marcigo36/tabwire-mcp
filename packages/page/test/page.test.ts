@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Tabwire, defaultStrings, normalizeRelay, toCallToolResult } from "../src/index";
+import { Tabwire, defaultStrings, errorResult, normalizeRelay, toCallToolResult } from "../src/index";
 
 describe("normalizeRelay", () => {
   it("defaults to https, but plain http for a relay on this computer", () => {
@@ -16,6 +16,13 @@ describe("normalizeRelay", () => {
   });
 });
 
+describe("errorResult", () => {
+  it("caps a huge message, so the result can still be sent", () => {
+    const text = (errorResult("x".repeat(5_000_000)).content[0] as { text: string }).text;
+    expect(text.length).toBeLessThanOrEqual(2_001);
+  });
+});
+
 describe("toCallToolResult", () => {
   it("wraps plain return values", () => {
     expect(toCallToolResult("hi", defaultStrings)).toEqual({ content: [{ type: "text", text: "hi" }] });
@@ -27,6 +34,18 @@ describe("toCallToolResult", () => {
     const note = { id: "n1", content: [{ type: "paragraph", text: "hi" }] };
     expect(toCallToolResult(note, defaultStrings).structuredContent).toEqual(note);
     expect(toCallToolResult({ content: ["not a block"] }, defaultStrings).structuredContent).toEqual({ content: ["not a block"] });
+  });
+
+  it("sends values the way JSON carries them: dates as text, maps as objects, sets as arrays", () => {
+    const when = new Date("2026-12-04T10:00:00Z");
+    expect(toCallToolResult(when, defaultStrings)).toEqual({ content: [{ type: "text", text: "2026-12-04T10:00:00.000Z" }] });
+    const result = toCallToolResult({ when, tags: new Set(["a", "b"]), scores: new Map([["ayla", 3]]) }, defaultStrings);
+    expect(result.structuredContent).toEqual({ when: "2026-12-04T10:00:00.000Z", tags: ["a", "b"], scores: { ayla: 3 } });
+  });
+
+  it("counts only MCP's content block types as a finished result", () => {
+    const blocks = { content: [{ type: "paragraph", text: "hi" }] };
+    expect(toCallToolResult(blocks, defaultStrings).structuredContent).toEqual(blocks);
   });
 
   it("passes full results through and refuses oversized ones", () => {
@@ -179,6 +198,12 @@ describe("one tab at a time", () => {
     return new Tabwire({ app: "demo", relay, storage: sessionStorage, ...options });
   }
 
+  const claude = { id: "c", name: "Claude" };
+  const offer = (socket: FakeSocket, id: string, name: string, timeoutMs = 20_000) =>
+    socket.receive(JSON.stringify({ type: "call", id, method: "tools/call", params: { name, arguments: {} }, client: claude, timeoutMs }));
+  const run = (socket: FakeSocket, id: string) => socket.receive(JSON.stringify({ type: "run", id }));
+  const sentOf = (socket: FakeSocket, type: string) => socket.sent.filter((m) => m.startsWith("{")).map((m) => JSON.parse(m)).filter((m) => m.type === type);
+
   async function connected(tw: Tabwire): Promise<FakeSocket> {
     await vi.advanceTimersByTimeAsync(0);
     const socket = FakeSocket.instances.at(-1)!;
@@ -264,29 +289,379 @@ describe("one tab at a time", () => {
   });
 
   it("runs beforeAgentCall before every call, and a throw refuses the call", async () => {
-    const seen: { tool: string; readOnly: boolean }[] = [];
+    const seen: { kind: string; name: string; readOnly: boolean }[] = [];
     let ran = 0;
     const tw = setup({
-      beforeAgentCall: ({ tool, readOnly }) => {
-        seen.push({ tool, readOnly });
+      beforeAgentCall: ({ kind, name, readOnly }) => {
+        seen.push({ kind, name, readOnly });
         if (!readOnly) throw new Error("The user is editing. Try again in a minute.");
       },
     });
     tw.registerTool({ name: "read", description: "", annotations: { readOnlyHint: true }, execute: () => "data" });
     tw.registerTool({ name: "write", description: "", execute: () => void ran++ });
     const socket = await connected(tw);
-    const client = { id: "c", name: "Claude" };
-    socket.receive(JSON.stringify({ type: "call", id: "1", name: "read", arguments: {}, client, timeoutMs: 20_000 }));
-    socket.receive(JSON.stringify({ type: "call", id: "2", name: "write", arguments: {}, client, timeoutMs: 20_000 }));
+    offer(socket, "1", "read");
+    offer(socket, "2", "write");
+    run(socket, "1");
+    run(socket, "2");
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(seen).toEqual([{ tool: "read", readOnly: true }, { tool: "write", readOnly: false }]);
+    expect(seen).toEqual([
+      { kind: "tool", name: "read", readOnly: true },
+      { kind: "tool", name: "write", readOnly: false },
+    ]);
     expect(ran).toBe(0);
     const results = socket.sent.filter((m) => m.includes('"result"')).map((m) => JSON.parse(m));
     expect(results.find((r) => r.id === "1").result.content[0].text).toBe("data");
     const refused = results.find((r) => r.id === "2").result;
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toBe("The app didn't run this call: The user is editing. Try again in a minute.");
+    tw.destroy();
+  });
+
+  it("serves reads from its MCP source, after asking beforeAgentCall", async () => {
+    const seen: unknown[] = [];
+    const tw = setup({ beforeAgentCall: ({ kind, name, readOnly, callId }) => void seen.push({ kind, name, readOnly, callId }) });
+    tw.setMcpSource({
+      resources: [{ uri: "note://1", name: "Note 1" }],
+      resourceTemplates: [],
+      prompts: [],
+      request: async (method, params) => ({ contents: [{ uri: String(params.uri), text: `${method}: hi` }] }),
+    });
+    const socket = await connected(tw);
+    expect(JSON.parse(socket.sent.find((m) => m.includes('"hello"'))!).catalog.resources).toEqual([{ uri: "note://1", name: "Note 1" }]);
+    socket.receive(JSON.stringify({ type: "call", id: "r1", method: "resources/read", params: { uri: "note://1" }, client: claude, timeoutMs: 20_000 }));
+    run(socket, "r1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([{ kind: "resource", name: "note://1", readOnly: true, callId: "r1" }]);
+    expect(sentOf(socket, "result")).toEqual([{ type: "result", id: "r1", result: { contents: [{ uri: "note://1", text: "resources/read: hi" }] } }]);
+    tw.destroy();
+  });
+
+  it("answers reads with an error when no MCP server is exposed, or when the app refuses", async () => {
+    const tw = setup({ beforeAgentCall: ({ kind }) => { if (kind === "prompt") throw new Error("Not now."); } });
+    const socket = await connected(tw);
+    socket.receive(JSON.stringify({ type: "call", id: "r1", method: "resources/read", params: { uri: "note://1" }, client: claude, timeoutMs: 20_000 }));
+    run(socket, "r1");
+    tw.setMcpSource({ resources: [], resourceTemplates: [], prompts: [{ name: "greet" }], request: async () => ({ messages: [] }) });
+    socket.receive(JSON.stringify({ type: "call", id: "p1", method: "prompts/get", params: { name: "greet" }, client: claude, timeoutMs: 20_000 }));
+    run(socket, "p1");
+    await vi.advanceTimersByTimeAsync(0);
+    const results = sentOf(socket, "result");
+    // Not found, never "method not found": the relay always declares resources and prompts.
+    expect(results[0]).toMatchObject({ id: "r1", error: { code: -32002, message: "Resource note://1 not found." } });
+    expect(results[1]).toMatchObject({ id: "p1", error: { message: "The app didn't run this call: Not now." } });
+    tw.destroy();
+  });
+
+  it("acknowledges an offer and runs it only when told to, once", async () => {
+    let runs = 0;
+    const tw = setup();
+    tw.registerTool({ name: "level_up", description: "", execute: () => ++runs });
+    const socket = await connected(tw);
+    offer(socket, "1", "level_up");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentOf(socket, "ack")).toEqual([{ type: "ack", id: "1", state: "new" }]);
+    expect(runs).toBe(0);
+    run(socket, "1");
+    run(socket, "1"); // a repeated go-ahead changes nothing
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toBe(1);
+    expect(sentOf(socket, "result")).toEqual([{ type: "result", id: "1", result: { content: [{ type: "text", text: "1" }] } }]);
+    tw.destroy();
+  });
+
+  it("answers a call offered again after a dropped socket from its run, without running it again", async () => {
+    let runs = 0;
+    const tw = setup();
+    tw.registerTool({ name: "level_up", description: "", execute: () => ++runs });
+    const first = await connected(tw);
+    offer(first, "same", "level_up");
+    run(first, "same");
+    await vi.advanceTimersByTimeAsync(0);
+    first.closedByRelay(4408); // the result may not have reached the relay
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = await connected(tw);
+    offer(second, "same", "level_up"); // the relay asks what happened
+    run(second, "same");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toBe(1);
+    expect(sentOf(second, "result")).toEqual([{ type: "result", id: "same", result: { content: [{ type: "text", text: "1" }] } }]);
+    expect(sentOf(second, "ack")).toEqual([]);
+    tw.destroy();
+  });
+
+  it("says a call is still running when it's offered again mid-run", async () => {
+    let finish!: () => void;
+    const tw = setup();
+    tw.registerTool({ name: "slow", description: "", execute: () => new Promise<string>((r) => (finish = () => r("done"))) });
+    const first = await connected(tw);
+    offer(first, "1", "slow");
+    run(first, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    first.closedByRelay(4408);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = await connected(tw);
+    offer(second, "1", "slow");
+    expect(sentOf(second, "ack")).toEqual([{ type: "ack", id: "1", state: "running" }]);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentOf(second, "result")).toEqual([{ type: "result", id: "1", result: { content: [{ type: "text", text: "done" }] } }]);
+    tw.destroy();
+  });
+
+  it("refuses a go-ahead that comes too late, as after the page was frozen", async () => {
+    let runs = 0;
+    const tw = setup();
+    tw.registerTool({ name: "level_up", description: "", execute: () => ++runs });
+    const socket = await connected(tw);
+    offer(socket, "1", "level_up");
+    vi.setSystemTime(Date.now() + 60_000); // frozen right after the ack, with the run in its buffer
+    run(socket, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toBe(0);
+    expect(sentOf(socket, "ack").at(-1)).toEqual({ type: "ack", id: "1", state: "refused" });
+    offer(socket, "1", "level_up"); // and says so if asked again
+    expect(sentOf(socket, "ack").at(-1)).toEqual({ type: "ack", id: "1", state: "refused" });
+    tw.destroy();
+  });
+
+  it("never runs an offer from an earlier socket", async () => {
+    let runs = 0;
+    const tw = setup();
+    tw.registerTool({ name: "level_up", description: "", execute: () => ++runs });
+    const first = await connected(tw);
+    offer(first, "1", "level_up"); // acknowledged, but the relay never heard
+    first.closedByRelay(4408);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = await connected(tw);
+    run(second, "1"); // a go-ahead on a socket that didn't acknowledge it
+    offer(second, "1", "level_up");
+    run(second, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toBe(0);
+    expect(sentOf(second, "ack")).toEqual([
+      { type: "ack", id: "1", state: "refused" },
+      { type: "ack", id: "1", state: "refused" },
+    ]);
+    tw.destroy();
+  });
+
+  it("aborts a tool's signal at its timeout, without waiting for the relay's cancel", async () => {
+    let signal!: AbortSignal;
+    const tw = setup();
+    tw.registerTool({ name: "slow", description: "", execute: (_args, context) => ((signal = context.signal), new Promise(() => {})) });
+    const socket = await connected(tw);
+    offer(socket, "1", "slow", 5_000);
+    run(socket, "1");
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(signal.aborted).toBe(true);
+    tw.destroy();
+  });
+
+  it("gives tools and beforeAgentCall the call's id", async () => {
+    const ids: string[] = [];
+    const tw = setup({ beforeAgentCall: ({ callId }) => void ids.push(callId) });
+    tw.registerTool({ name: "write", description: "", execute: (_args, { callId }) => void ids.push(callId) });
+    const socket = await connected(tw);
+    offer(socket, "abc", "write");
+    run(socket, "abc");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ids).toEqual(["abc", "abc"]);
+    tw.destroy();
+  });
+
+  it("sends nothing but its hello until the welcome", async () => {
+    const tw = setup();
+    tw.registerTool({ name: "level_up", description: "", execute: () => 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances.at(-1)!;
+    socket.open();
+    offer(socket, "1", "level_up");
+    run(socket, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.sent.filter((m) => m.startsWith("{")).map((m) => JSON.parse(m).type)).toEqual(["hello"]);
+    tw.destroy();
+  });
+
+  it("doesn't run the tool when the relay cancels while beforeAgentCall waits", async () => {
+    let ran = false;
+    let allow!: () => void;
+    const tw = setup({ beforeAgentCall: () => new Promise<void>((r) => (allow = r)) });
+    tw.registerTool({ name: "write", description: "", execute: () => void (ran = true) });
+    const socket = await connected(tw);
+    offer(socket, "1", "write");
+    run(socket, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    socket.receive(JSON.stringify({ type: "cancel", id: "1" }));
+    allow(); // the user clicks Allow, too late
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ran).toBe(false);
+    tw.destroy();
+  });
+
+  it("sends tools registered while the hello was on its way", async () => {
+    const tw = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    tw.registerTool({ name: "late", description: "", execute: () => "" });
+    await vi.advanceTimersByTimeAsync(100);
+    socket.receive(welcome(true));
+    const tools = socket.sent.filter((m) => m.includes('"type":"catalog"')).map((m) => JSON.parse(m).catalog.tools.map((t: { name: string }) => t.name));
+    expect(tools).toEqual([["late"]]);
+    tw.destroy();
+  });
+
+  it("tries again when the relay closes a socket that never got its welcome", async () => {
+    const tw = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    FakeSocket.instances[0]!.closedByRelay(4401); // "No hello": the page was frozen before it could say it
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    tw.destroy();
+  });
+
+  it("replaces a socket whose welcome never comes", async () => {
+    const tw = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    FakeSocket.instances[0]!.open();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(FakeSocket.instances.length).toBeGreaterThan(1);
+    tw.destroy();
+  });
+
+  it("stays disconnected when disconnect() comes right after construction", async () => {
+    const tw = setup();
+    tw.disconnect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(FakeSocket.instances).toHaveLength(0);
+    tw.destroy();
+  });
+
+  it("shows that it disconnected, and connects again on takeOver", async () => {
+    const tw = setup();
+    await connected(tw);
+    tw.disconnect();
+    expect(tw.getState().status).toBe("disconnected");
+    tw.takeOver();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances.at(-1)!;
+    socket.open();
+    expect(socket.hello().takeOver).toBe(true);
+    tw.destroy();
+  });
+
+  it("holds its hello until an MCP server being exposed has listed its tools", async () => {
+    const tw = setup();
+    const release = tw.holdCatalog();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances.at(-1)!;
+    socket.open();
+    expect(socket.sent.filter((m) => m.includes('"hello"'))).toEqual([]);
+    tw.registerTool({ name: "from_server", description: "", execute: () => 1 });
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.hello()).toMatchObject({ catalog: { tools: [expect.objectContaining({ name: "from_server" })] } });
+    tw.destroy();
+  });
+
+  it("keeps its catalog within the relay's caps", () => {
+    const tw = setup();
+    const resources = Array.from({ length: 600 }, (_, i) => ({ uri: `note://${i}`, name: `Note ${i}` }));
+    tw.setMcpSource({ resources, resourceTemplates: [], prompts: [], request: async () => ({}) });
+    expect(tw.catalog().resources).toHaveLength(500);
+    tw.destroy();
+  });
+
+  it("answers 'unknown' when asked about a call it never saw, and never runs it", async () => {
+    let runs = 0;
+    const tw = setup();
+    tw.registerTool({ name: "level_up", description: "", execute: () => ++runs });
+    const socket = await connected(tw);
+    // `run` for this id went to an earlier load of this tab; this page can't know what happened.
+    socket.receive(JSON.stringify({ type: "call", id: "x", method: "tools/call", params: { name: "level_up", arguments: {} }, client: claude, timeoutMs: 20_000, asking: true }));
+    run(socket, "x");
+    socket.receive(JSON.stringify({ type: "call", id: "x", method: "tools/call", params: { name: "level_up", arguments: {} }, client: claude, timeoutMs: 20_000, asking: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toBe(0);
+    expect(sentOf(socket, "ack")).toEqual([
+      { type: "ack", id: "x", state: "unknown" },
+      { type: "ack", id: "x", state: "unknown" },
+    ]);
+    tw.destroy();
+  });
+
+  it("doesn't carry a take-over to later reconnects when its socket never got a welcome", async () => {
+    const tw = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    socket.receive(welcome(false, "in-use")); // another tab has it
+    socket.closedByRelay(4423);
+    expect(tw.getState().status).toBe("in-use-elsewhere");
+    tw.takeOver();
+    await vi.advanceTimersByTimeAsync(0);
+    const attempt = FakeSocket.instances.at(-1)!;
+    attempt.open();
+    expect(attempt.hello().takeOver).toBe(true);
+    attempt.closedByRelay(1006); // dropped before the welcome: the relay unreachable, the tab frozen
+    await vi.advanceTimersByTimeAsync(60_000);
+    const later = FakeSocket.instances.at(-1)!;
+    expect(later).not.toBe(attempt);
+    later.open();
+    expect(later.hello().takeOver).toBe(false);
+    tw.destroy();
+  });
+
+  it("forgets settled calls after ten minutes, even when no new call comes", async () => {
+    const tw = setup();
+    tw.registerTool({ name: "level_up", description: "", execute: () => 1 });
+    const socket = await connected(tw);
+    offer(socket, "1", "level_up");
+    run(socket, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    const calls = (tw as unknown as { calls: Map<string, unknown> }).calls;
+    expect(calls.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(calls.size).toBe(0);
+    tw.destroy();
+  });
+
+  it("lets Use here work at once after an in-use answer, before the relay's close arrives", async () => {
+    const tw = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    socket.receive(welcome(false, "in-use")); // no close frame follows
+    tw.takeOver();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeSocket.instances).toHaveLength(2);
+    tw.destroy();
+  });
+
+  it("drops a connect to the previous relay that answers after the user switched", async () => {
+    const tw = setup({ relay: "user", autoConnect: false });
+    sessionStorage.setItem("tabwire:relay", "https://old.example.com");
+    sessionStorage.setItem("tabwire:token:demo@https://old.example.com", "old-token");
+    sessionStorage.setItem("tabwire:token:demo@https://new.example.com", "new-token");
+    let releaseOld!: () => void;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).startsWith("https://old.example.com")) await new Promise<void>((r) => (releaseOld = r));
+      return new Response(JSON.stringify({ name: "tabwire-relay", relayVersion: 1, protocols: [1] }));
+    });
+    void tw.connect(); // the old relay is slow to answer
+    await vi.advanceTimersByTimeAsync(0);
+    await tw.setRelay("new.example.com");
+    await vi.advanceTimersByTimeAsync(0);
+    releaseOld();
+    await vi.advanceTimersByTimeAsync(0);
+    for (const socket of FakeSocket.instances) socket.open();
+    expect(FakeSocket.instances.map((socket) => socket.url.toString())).toEqual(["wss://new.example.com/v1/page?app=demo"]);
+    expect(FakeSocket.instances[0]!.hello()).toMatchObject({ takeOver: true });
+    expect(JSON.parse(FakeSocket.instances[0]!.sent[0]!).token).toBe("new-token");
     tw.destroy();
   });
 
@@ -301,6 +676,46 @@ describe("one tab at a time", () => {
     window.dispatchEvent(new Event("online"));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("keeps its live region in place and moves focus to the new view's main button", async () => {
+    const tw = setup();
+    const socket = await connected(tw);
+    tw.openConnectDialog();
+    const root = document.querySelector("tabwire-dialog")!.shadowRoot!;
+    const live = root.querySelector('[role="status"]');
+    expect(live?.textContent).toBe(defaultStrings.statusConnected);
+    socket.receive(JSON.stringify({ type: "welcome", protocol: 1, relayVersion: 1, ok: false, reason: "in-use", connector: `${relay}/s/demo/mcp` }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector('[role="status"]')).toBe(live);
+    expect(live?.textContent).toBe(defaultStrings.statusInUse);
+    expect((root.activeElement as HTMLElement | null)?.textContent).toBe(defaultStrings.useHere);
+    tw.destroy();
+  });
+
+  it("accepts schemas written as const", () => {
+    const tw = setup();
+    const schema = { type: "object", properties: { id: { type: "string" } }, required: ["id"] } as const;
+    tw.registerTool({ name: "get", description: "", inputSchema: schema, execute: () => "ok" });
+    expect(tw.toolSpecs()[0]!.inputSchema).toEqual({ type: "object", properties: { id: { type: "string" } }, required: ["id"] });
+    tw.destroy();
+  });
+
+  it("refuses a fixed relay it couldn't use", () => {
+    expect(() => new Tabwire({ app: "demo", relay: "http://relay.example.com", autoConnect: false })).toThrow(/invalid relay/);
+    expect(() => new Tabwire({ app: "demo", relay: "http://localhost:8787", autoConnect: false })).not.toThrow();
+  });
+
+  it("opens with focus on the main control, and takes relay addresses without a scheme", async () => {
+    const tw = setup({ relay: "user", autoConnect: false });
+    sessionStorage.removeItem("tabwire:relay");
+    tw.openConnectDialog();
+    const root = document.querySelector("tabwire-dialog")!.shadowRoot!;
+    const input = root.querySelector("input")!;
+    expect(input.type).toBe("text");
+    expect(input.inputMode).toBe("url");
+    expect(root.activeElement).toBe(input);
+    tw.destroy();
   });
 
   it("doesn't offer another relay when the app fixes its relay", async () => {

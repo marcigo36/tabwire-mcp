@@ -6,7 +6,7 @@ Your own relay between AI agents and your web apps, on your own Cloudflare accou
 npx tabwire-relay deploy
 ```
 
-You need Node.js 20 or newer and a Cloudflare account. The free plan is enough, and going over a free limit makes calls fail rather than cost money.
+You need Node.js 22.12 or newer (Wrangler needs it) and a Cloudflare account. The free plan is enough, and going over a free limit makes calls fail rather than cost money.
 
 ## Commands
 
@@ -29,8 +29,8 @@ You need Node.js 20 or newer and a Cloudflare account. The free plan is enough, 
   ◆ Tabwire relay · deploy tabwire-relay
 
   ✓ Cloudflare account Your Account
-  ✓ Storage for AI sign-ins tabwire-relay-oauth
   ? Choose a passphrase (or press Enter to generate a strong one):
+  ✓ Storage for AI sign-ins tabwire-relay-oauth
   ✓ Deploying relay version 1
   ✓ Relay is online
 
@@ -39,8 +39,8 @@ You need Node.js 20 or newer and a Cloudflare account. The free plan is enough, 
 ```
 
 1. Logs in to Cloudflare through Wrangler if needed, in your browser.
-2. Finds or creates the storage for AI sign-ins.
-3. On the first run, asks for an **owner passphrase** of at least 10 characters. Press Enter and it generates one, easy to type on a phone, and shows it once. Save it in your password manager.
+2. On the first run, asks for an **owner passphrase** of at least 10 characters. Press Enter and it generates one, easy to type on a phone, and shows it once. Save it in your password manager.
+3. Finds or creates the storage for AI sign-ins.
 4. Deploys the relay and waits until it answers.
 
 Running it again is safe: it updates the code and keeps your passphrase, connected browsers and AI sign-ins. To update to the newest relay, run `npx tabwire-relay@latest deploy`. An app tells you when it needs a newer relay.
@@ -65,7 +65,7 @@ Deletes the Worker and its storage, after you type its name to confirm. Your app
 
 ## Without a terminal
 
-For scripts and CI, set `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`, or pass `--account`) for Cloudflare, and `TABWIRE_PASSPHRASE` for the first deploy or a passphrase change. Without `TABWIRE_PASSPHRASE`, a passphrase is generated and printed. `remove` always asks in a terminal.
+For scripts and CI, set `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`, or pass `--account`) for Cloudflare, and `TABWIRE_PASSPHRASE` for the first deploy or a passphrase change. Without it, the first deploy generates and prints a passphrase; `passphrase` refuses, rather than sign everyone out with the new one only in a log. `remove` always asks in a terminal. In a terminal, `TABWIRE_PASSPHRASE` is ignored: you're asked, so a passphrase you're replacing can't come back from your environment. The CLI hides `CLOUDFLARE_ENV` and `WRANGLER_CI_OVERRIDE_NAME` from Wrangler, since either would make it deploy a Worker of another name. Extra words after the command are refused: use `--name` to pick the relay.
 
 ## Troubleshooting
 

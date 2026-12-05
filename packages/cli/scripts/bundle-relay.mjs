@@ -10,10 +10,17 @@ const cli = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const relay = resolve(cli, "../relay");
 const root = resolve(cli, "../..");
 
-execFileSync("npx", ["tsc", "-b", "packages/page"], { cwd: root, stdio: "inherit" });
+// npx is a .cmd file on Windows, which needs a shell, and the shell splits arguments at
+// spaces (a temp folder under "C:\Users\Jane Doe"), so they're quoted there.
+const shell = process.platform === "win32";
+const quote = (arg) => (shell && /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg);
+const npx = (args, options) => execFileSync("npx", args.map(quote), { ...options, shell });
+
+// --force: a deleted dist must be rebuilt.
+npx(["tsc", "-b", "--force", "packages/page"], { cwd: root, stdio: "inherit" });
 const out = mkdtempSync(join(tmpdir(), "tabwire-bundle-"));
 try {
-  execFileSync("npx", ["wrangler", "deploy", "--dry-run", "--minify", "--outdir", out], { cwd: relay, stdio: ["ignore", "ignore", "inherit"] });
+  npx(["wrangler", "deploy", "--dry-run", "--minify", "--outdir", out], { cwd: relay, stdio: ["ignore", "ignore", "inherit"] });
   mkdirSync(join(cli, "relay"), { recursive: true });
   copyFileSync(join(out, "index.js"), join(cli, "relay", "worker.js"));
 } finally {

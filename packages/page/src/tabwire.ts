@@ -1,25 +1,38 @@
-import { ConnectDialog } from "./dialog";
+import { ConnectDialog } from "./dialog.js";
 import {
   CloseCode,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_PING,
   HEARTBEAT_PONG,
   LOOPBACK_HOSTS,
+  MAX_INSTRUCTIONS_CHARS,
+  MAX_PROMPTS,
+  MAX_RESOURCES,
+  MAX_RESOURCE_TEMPLATES,
+  MAX_TOOLS,
   PROTOCOL_VERSION,
+  RUN_WINDOW_MS,
   TOOL_NAME_PATTERN,
   isRecord,
   isValidAppId,
   type CallMessage,
+  type CallMethod,
+  type CallToolResult,
+  type Catalog,
+  type PromptSpec,
+  type ResourceSpec,
+  type ResourceTemplateSpec,
+  type ResultMessage,
   type CallingClient,
   type JsonObject,
   type PageMessage,
   type RelayInfo,
   type RelayMessage,
   type ToolSpec,
-} from "./protocol";
-import { errorResult, failure, toCallToolResult, type ToolReturn } from "./result";
-import { defaultStrings, fill, type Strings } from "./strings";
-import { LIBRARY_VERSION } from "./version";
+} from "./protocol.js";
+import { MAX_RESULT_CHARS, errorResult, failure, toCallToolResult, type ToolReturn } from "./result.js";
+import { defaultStrings, fill, type Strings } from "./strings.js";
+import { LIBRARY_VERSION } from "./version.js";
 
 export { LIBRARY_VERSION };
 export const LIBRARY_NAME = "@tabwire/page";
@@ -33,6 +46,8 @@ const FOREGROUND_PROBE_MS = 3_000;
 const PONG_STALE_MS = 2.5 * HEARTBEAT_INTERVAL_MS;
 /** How often a connection checks on itself: a late tick means the browser froze the page. */
 const WATCH_INTERVAL_MS = 5_000;
+/** Longest the hello waits for an MCP server being exposed to list its tools. */
+const CATALOG_HOLD_MS = 5_000;
 /** A new socket that hasn't opened by then is abandoned. */
 const OPEN_TIMEOUT_MS = 10_000;
 /**
@@ -43,6 +58,51 @@ const OPEN_TIMEOUT_MS = 10_000;
 const STUCK_AFTER = 2;
 /** Automatic reloads are at most this frequent, so a reload can never loop. */
 const RELOAD_COOLDOWN_MS = 5 * 60_000;
+/**
+ * How long a finished or refused call is remembered. After a socket drops, the
+ * relay offers the call again to learn what happened; it answers the AI within
+ * 280 s, so it never asks later than this. Running calls are never forgotten.
+ */
+const CALL_MEMORY_MS = 10 * 60_000;
+
+/**
+ * A call this page was offered. "offered": acknowledged as new, waiting for
+ * `run`. "refused": will never run here. Each id runs at most once.
+ */
+interface CallRecord {
+  /** "unknown": first heard of from an asking offer; `run` went to an earlier load of this tab. */
+  state: "offered" | "running" | "done" | "refused" | "unknown";
+  call: CallMessage;
+  /** The socket the "new" ack went out on, and when: `run` counts only there, within RUN_WINDOW_MS. */
+  ackedOn?: WebSocket;
+  ackedAt?: Moment;
+  controller?: AbortController;
+  answer?: Answer;
+  /** When the state last changed. */
+  changedAt: number;
+}
+
+/** How a call ended, as the result message carries it. */
+type Answer = Pick<ResultMessage, "result" | "error">;
+
+/** A point in time on two clocks. */
+interface Moment {
+  wall: number;
+  mono: number;
+}
+
+function moment(): Moment {
+  return { wall: Date.now(), mono: performance.now() };
+}
+
+/**
+ * Time since `then`, by whichever clock says more: the wall clock keeps counting
+ * while a device sleeps (some monotonic clocks don't), and the monotonic one
+ * can't be set back. Erring long only makes the page refuse a late call.
+ */
+function msSince(then: Moment): number {
+  return Math.max(Date.now() - then.wall, performance.now() - then.mono);
+}
 
 export type TabwireStatus =
   /** No relay address yet: the connect dialog asks for it. */
@@ -62,9 +122,11 @@ export type TabwireStatus =
    */
   | "in-use-elsewhere"
   /** The relay is older than this library needs. */
-  | "relay-outdated";
+  | "relay-outdated"
+  /** The app called {@link Tabwire.disconnect}: no connection until {@link Tabwire.connect} or {@link Tabwire.takeOver}. */
+  | "disconnected";
 
-export type TabwireNotice = "popup-blocked" | "rejected" | "stuck";
+export type TabwireNotice = "popup-blocked" | "rejected" | "stuck" | "too-large";
 
 export interface TabwireState {
   status: TabwireStatus;
@@ -79,26 +141,63 @@ export interface TabwireState {
 export interface ToolContext {
   /** The AI client making the call (Claude, ChatGPT, …). Its name is self-asserted. */
   client: CallingClient;
-  /** Aborted when the relay gives up on the call. */
+  /**
+   * Aborted when the call's time is up or the AI client went away. Pass it to
+   * `fetch`, and check it right before writing: a tool that writes after it
+   * fired may change data the AI was told might not have changed.
+   */
   signal: AbortSignal;
+  /**
+   * Unique per call, and each id runs at most once. An app that saves to its own
+   * server can store it with the write and refuse a second write with the same id.
+   */
+  callId: string;
 }
 
 /** A call from an AI agent, as {@link TabwireOptions.beforeAgentCall} sees it. */
 export interface AgentCall {
-  /** The tool's name. */
-  tool: string;
+  /**
+   * What the AI wants: to call a tool, read a resource or get a prompt (the last
+   * two come from an exposed MCP server).
+   */
+  kind: "tool" | "resource" | "prompt";
+  /** The tool or prompt name, or the resource URI. */
+  name: string;
   args: JsonObject;
   /** The AI client making the call. Its name is self-asserted. */
   client: CallingClient;
-  /** True only for tools marked `annotations: { readOnlyHint: true }`; anything else may write. */
+  /** True for reads: tools marked `annotations: { readOnlyHint: true }`, and every non-tool call. */
   readOnly: boolean;
-  /** Aborted when the relay gives up on the call. */
+  /** Aborted when the call's time is up or the AI client went away. */
   signal: AbortSignal;
+  /** The same id the tool will see. */
+  callId: string;
 }
 
-export interface PageTool<Args = any> extends Omit<ToolSpec, "inputSchema"> {
-  /** JSON Schema for the arguments; defaults to an object with no properties. */
-  inputSchema?: JsonObject;
+/**
+ * Resources and prompts, served by an MCP server. Set by
+ * `exposeMcpServer` from `@tabwire/page/mcp`; one per page.
+ */
+export interface McpSource {
+  resources: ResourceSpec[];
+  resourceTemplates: ResourceTemplateSpec[];
+  prompts: PromptSpec[];
+  /** Time limit for its reads, in ms (default 20 s, at most 120 s). */
+  timeoutMs?: number;
+  /** The server's own instructions for the AI. */
+  instructions?: string;
+  /** Answers a read; throws to answer with an error (an `Error` with a numeric `code` keeps it). */
+  request(method: Exclude<CallMethod, "tools/call">, params: JsonObject, context: ToolContext): Promise<JsonObject>;
+}
+
+export interface PageTool<Args = any> extends Omit<ToolSpec, "inputSchema" | "outputSchema"> {
+  /**
+   * JSON Schema for the arguments; defaults to an object with no properties. Any
+   * object type works: a literal, one written `as const`, or a `JSONSchema7`.
+   */
+  inputSchema?: object;
+  /** JSON Schema of `structuredContent`, if the tool declares one. */
+  outputSchema?: object;
   execute(args: Args, context: ToolContext): ToolReturn | Promise<ToolReturn>;
 }
 
@@ -156,7 +255,10 @@ export class Tabwire {
   private readonly storage: Storage | undefined;
   private readonly tools = new Map<string, PageTool>();
   private readonly listeners = new Set<(state: TabwireState) => void>();
-  private readonly inFlight = new Map<string, AbortController>();
+  /** Calls offered recently, by id. */
+  private readonly calls = new Map<string, CallRecord>();
+  /** The current socket got a welcome. Until then the page sends nothing but its hello. */
+  private welcomed = false;
   private state: TabwireState;
   private ws: WebSocket | undefined;
   private heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -171,6 +273,14 @@ export class Tabwire {
   private watch: ReturnType<typeof setInterval> | undefined;
   private stuckOpens = 0;
   private tabId = tabIdentity();
+  /** The catalog sent with the last hello, to catch changes made before the welcome. */
+  private catalogInHello = "";
+  /** Resources and prompts from an exposed MCP server. */
+  private mcpSource: McpSource | undefined;
+  /** Exposed MCP servers still reading their first lists: the hello waits for them. */
+  private catalogHolds = 0;
+  private readonly catalogWaiters: (() => void)[] = [];
+  private readonly catalogReleases = new Set<() => void>();
   /** The next hello asks to take the connection over from another tab. */
   private takingOver = false;
   /** Aborted by destroy(): removes every listener this instance added. */
@@ -178,6 +288,10 @@ export class Tabwire {
 
   constructor(options: TabwireOptions) {
     if (!isValidAppId(options.app)) throw new Error(`Tabwire: invalid app id "${options.app}"`);
+    // A fixed relay the page can't use would leave the user asked for an address that changes nothing.
+    if (options.relay && options.relay !== "user" && !isUsableFixedRelay(options.relay)) {
+      throw new Error(`Tabwire: invalid relay "${options.relay}". Use https://, or http:// only for localhost.`);
+    }
     this.options = options;
     this.app = options.app;
     this.strings = { ...defaultStrings, ...options.strings };
@@ -194,7 +308,13 @@ export class Tabwire {
       document.addEventListener("resume", nudge, { signal }); // Page Lifecycle API (Chromium)
       document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && nudge(), { signal });
     }
-    if (options.autoConnect !== false && this.state.status === "connecting") queueMicrotask(() => this.connect());
+    // A microtask, so listeners and tools registered right after construction are in place. A
+    // disconnect() called meanwhile wins.
+    if (options.autoConnect !== false && this.state.status === "connecting") {
+      queueMicrotask(() => {
+        if (!this.stopped) void this.connect();
+      });
+    }
   }
 
   // ── Tools ──────────────────────────────────────────────────────────────────
@@ -203,14 +323,69 @@ export class Tabwire {
   registerTool<Args = any>(tool: PageTool<Args>): () => void {
     if (!TOOL_NAME_PATTERN.test(tool.name)) throw new Error(`Tabwire: invalid tool name "${tool.name}"`);
     this.tools.set(tool.name, tool as PageTool);
-    this.scheduleToolsUpdate();
+    this.scheduleCatalogUpdate();
     return () => {
       if (this.tools.get(tool.name) === tool) this.unregisterTool(tool.name);
     };
   }
 
   unregisterTool(name: string): void {
-    if (this.tools.delete(name)) this.scheduleToolsUpdate();
+    if (this.tools.delete(name)) this.scheduleCatalogUpdate();
+  }
+
+  /**
+   * Serves resources and prompts from an MCP server, or stops with
+   * `undefined`. Used by `exposeMcpServer` (`@tabwire/page/mcp`); call it again
+   * whenever the server's lists change.
+   */
+  setMcpSource(source: McpSource | undefined): void {
+    this.mcpSource = source;
+    this.scheduleCatalogUpdate();
+  }
+
+  /** Stops serving `source`, if it's still the one served. */
+  releaseMcpSource(source: McpSource): void {
+    if (this.mcpSource === source) this.setMcpSource(undefined);
+  }
+
+  /**
+   * Holds the hello until the returned function is called (at most 5 s): an MCP
+   * server being exposed hasn't listed its tools yet. Used by `@tabwire/page/mcp`.
+   */
+  holdCatalog(): () => void {
+    this.catalogHolds++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(timer);
+      this.catalogReleases.delete(release);
+      if (--this.catalogHolds === 0) for (const wake of this.catalogWaiters.splice(0)) wake();
+    };
+    this.catalogReleases.add(release);
+    const timer = setTimeout(release, CATALOG_HOLD_MS);
+    return release;
+  }
+
+  private catalogSettled(): Promise<void> {
+    if (this.catalogHolds === 0) return Promise.resolve();
+    return new Promise((resolve) => this.catalogWaiters.push(resolve));
+  }
+
+  /** Everything this page offers, as sent to the relay, within the relay's caps. */
+  catalog(): Catalog {
+    const source = this.mcpSource;
+    const tools = this.toolSpecs();
+    if (tools.length > MAX_TOOLS) console.warn(`[tabwire] ${tools.length} tools; the relay keeps the first ${MAX_TOOLS}`);
+    const catalog: Catalog = {
+      tools: tools.slice(0, MAX_TOOLS),
+      resources: (source?.resources ?? []).slice(0, MAX_RESOURCES),
+      resourceTemplates: (source?.resourceTemplates ?? []).slice(0, MAX_RESOURCE_TEMPLATES),
+      prompts: (source?.prompts ?? []).slice(0, MAX_PROMPTS),
+      ...(source?.timeoutMs ? { readTimeoutMs: source.timeoutMs } : {}),
+      ...(source?.instructions ? { instructions: source.instructions.slice(0, MAX_INSTRUCTIONS_CHARS) } : {}),
+    };
+    return catalog;
   }
 
   hasTool(name: string): boolean {
@@ -225,7 +400,9 @@ export class Tabwire {
     const tool = this.tools.get(name);
     if (!tool) return errorResult(`No tool named "${name}"`);
     try {
-      return toCallToolResult(await tool.execute(args, { client, signal: new AbortController().signal }), this.strings);
+      const value = await tool.execute(args, { client, signal: new AbortController().signal, callId: crypto.randomUUID() });
+      // The same shape the AI gets.
+      return toCallToolResult(value, this.strings, { structured: tool.outputSchema !== undefined });
     } catch (error) {
       return failure(error, this.strings);
     }
@@ -233,9 +410,11 @@ export class Tabwire {
 
   /** The tool list as sent to the relay. */
   toolSpecs(): ToolSpec[] {
-    return [...this.tools.values()].map(({ execute: _execute, inputSchema, ...rest }) => ({
+    return [...this.tools.values()].map(({ execute: _execute, inputSchema, outputSchema, ...rest }) => ({
       ...rest,
-      inputSchema: inputSchema ?? { type: "object", properties: {} },
+      // As JSON, the way they travel: `undefined` fields dropped, read-only arrays plain.
+      inputSchema: inputSchema ? (JSON.parse(JSON.stringify(inputSchema)) as JsonObject) : { type: "object", properties: {} },
+      ...(outputSchema ? { outputSchema: JSON.parse(JSON.stringify(outputSchema)) as JsonObject } : {}),
     }));
   }
 
@@ -346,7 +525,8 @@ export class Tabwire {
    * or the user starts editing, if it wants the connection to follow the user.
    */
   takeOver(): void {
-    if (this.state.status === "connected") return;
+    // Already the connected tab, on a live socket: nothing to take.
+    if (this.state.status === "connected" && this.ws?.readyState === WebSocket.OPEN) return;
     this.takingOver = true;
     void this.connect();
   }
@@ -372,7 +552,8 @@ export class Tabwire {
       notice: this.stuckOpens >= STUCK_AFTER ? "stuck" : undefined,
     });
     const info = await fetchInfo(relay);
-    if (this.stopped || this.ws) return;
+    // Disconnected, already connecting, or the relay changed meanwhile (setRelay): this attempt is stale.
+    if (this.stopped || this.ws || this.relay !== relay) return;
     if (info === "unreachable" || info === "not-a-relay") return this.retryLater("unreachable");
     if (info.relayVersion < MIN_RELAY_VERSION || !info.protocols.includes(PROTOCOL_VERSION)) {
       return this.setState({ status: "relay-outdated", relay });
@@ -386,11 +567,19 @@ export class Tabwire {
     this.takingOver = false;
     clearTimeout(this.reconnectTimer);
     this.closeSocket(1000);
+    this.abortCalls();
+    // Say so, rather than go on showing "connected".
+    const { status, relay, connector } = this.state;
+    if (status === "connected" || status === "connecting" || status === "unreachable") {
+      this.setState({ status: "disconnected", ...(relay ? { relay } : {}), ...(connector ? { connector } : {}) });
+    }
   }
 
   /** Disconnects and removes everything this instance added to the page: listeners, timers, the dialog. */
   destroy(): void {
     this.disconnect();
+    this.calls.clear();
+    for (const release of [...this.catalogReleases]) release();
     this.lifetime.abort();
     this.enrollCleanup?.();
     clearTimeout(this.toolsTimer);
@@ -402,7 +591,9 @@ export class Tabwire {
   /** Removes this browser's enrollment on the relay and locally. */
   forgetBrowser(): void {
     const relay = this.relay;
-    if (this.ws?.readyState === WebSocket.OPEN) this.send({ type: "forget" });
+    // The relay hears it only on a connected socket. Otherwise the token is dropped here; to end it
+    // everywhere (a copy in use elsewhere), the owner changes the passphrase.
+    if (this.ws?.readyState === WebSocket.OPEN && this.welcomed) this.send({ type: "forget" });
     this.disconnect();
     if (relay) this.remove(this.tokenKey(relay));
     this.setState(relay ? { status: "needs-enrollment", relay } : { status: "needs-relay" });
@@ -415,21 +606,31 @@ export class Tabwire {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url);
     this.ws = ws;
+    this.welcomed = false;
     this.watchSocket(ws);
 
     ws.addEventListener("open", () => {
       this.stuckOpens = 0;
-      this.send({
-        type: "hello",
-        protocol: PROTOCOL_VERSION,
-        app: this.app,
-        token: this.token ?? "",
-        tools: this.toolSpecs(),
-        title: this.options.title ?? (typeof document === "undefined" ? this.app : document.title || this.app),
-        library: { name: LIBRARY_NAME, version: LIBRARY_VERSION },
-        tabId: this.tabId,
-        takeOver: this.takingOver,
-      });
+      // The hello carries the catalog: wait (briefly) for an exposed MCP server's first lists,
+      // so a call waiting for this tab doesn't find its tool missing.
+      const hello = () => {
+        if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+        const catalog = this.catalog();
+        this.catalogInHello = JSON.stringify(catalog);
+        this.send({
+          type: "hello",
+          protocol: PROTOCOL_VERSION,
+          app: this.app,
+          token: this.read(this.tokenKey(relay)) ?? "",
+          catalog,
+          title: this.options.title ?? (typeof document === "undefined" ? this.app : document.title || this.app),
+          library: { name: LIBRARY_NAME, version: LIBRARY_VERSION },
+          tabId: this.tabId,
+          takeOver: this.takingOver,
+        });
+      };
+      if (this.catalogHolds === 0) hello();
+      else void this.catalogSettled().then(hello);
       this.lastPong = Date.now();
       this.heartbeat = setInterval(() => {
         if (ws.readyState !== WebSocket.OPEN) return;
@@ -439,7 +640,7 @@ export class Tabwire {
     });
 
     ws.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
+      if (this.ws !== ws || typeof event.data !== "string") return;
       this.lastPong = Date.now(); // any frame proves the socket is alive
       if (event.data === HEARTBEAT_PONG) return;
       let message: RelayMessage;
@@ -457,11 +658,15 @@ export class Tabwire {
       this.ws = undefined;
       clearInterval(this.heartbeat);
       clearInterval(this.watch);
-      for (const controller of this.inFlight.values()) controller.abort();
-      this.inFlight.clear();
+      clearTimeout(this.probeTimer);
+      // A take-over asked for on a socket that never got its welcome isn't carried to later
+      // reconnects: one minutes later would silently take the connection from the tab in use.
+      if (!this.welcomed) this.takingOver = false;
+      // Running calls go on: the relay offers them again on the next socket and gets the result then.
       if (this.stopped) return;
       if (event.code === CloseCode.Replaced) return this.lostToAnotherTab(true);
-      if (event.code === CloseCode.Unauthorized || event.code === CloseCode.Forgotten) return; // handled via welcome / forget
+      // A rejected hello is handled with its welcome; without one (a socket that never said hello in time), try again.
+      if ((event.code === CloseCode.Unauthorized && this.welcomed) || event.code === CloseCode.Forgotten) return;
       this.retryLater(this.state.status === "connected" ? "connecting" : "unreachable");
     });
   }
@@ -475,8 +680,11 @@ export class Tabwire {
     clearInterval(this.watch);
     let lastTick = Date.now();
     let openBy = lastTick + OPEN_TIMEOUT_MS;
+    let welcomeBy: number | undefined;
+    ws.addEventListener("open", () => (welcomeBy = Date.now() + OPEN_TIMEOUT_MS));
     this.watch = setInterval(() => {
       if (this.ws !== ws) return clearInterval(this.watch);
+      this.forgetOldCalls();
       const now = Date.now();
       const resumed = now - lastTick > 3 * WATCH_INTERVAL_MS;
       lastTick = now;
@@ -484,6 +692,14 @@ export class Tabwire {
         if (resumed) openBy = now + OPEN_TIMEOUT_MS; // time spent frozen doesn't count
         else if (now > openBy) this.onStuckOpen(ws);
         return;
+      }
+      // Open, but no answer to the hello: the socket died on the way.
+      if (ws.readyState === WebSocket.OPEN && !this.welcomed && welcomeBy !== undefined) {
+        if (resumed) welcomeBy = now + OPEN_TIMEOUT_MS;
+        else if (now > welcomeBy) {
+          this.debug("no welcome from the relay; reconnecting");
+          return this.reconnectNow();
+        }
       }
       if (resumed) {
         this.debug("the page was frozen; checking the socket");
@@ -511,10 +727,13 @@ export class Tabwire {
   private onRelayMessage(message: RelayMessage, relay: string): void {
     switch (message.type) {
       case "welcome":
+        this.welcomed = true;
         if (message.ok) {
           this.backoffMs = 1_000;
           this.takingOver = false;
           this.setState({ status: "connected", relay, connector: message.connector });
+          // Tools registered while the hello was on its way.
+          if (JSON.stringify(this.catalog()) !== this.catalogInHello) this.send({ type: "catalog", catalog: this.catalog() });
         } else if (message.reason === "in-use") {
           // takeOver() was called after this socket's hello went out: ask again, deliberately this time.
           if (this.takingOver) {
@@ -532,54 +751,144 @@ export class Tabwire {
           // The relay and this library disagree about the protocol. The enrollment is fine; keep it.
           this.stopped = true;
           if (message.reason === "bad-hello") console.error("[tabwire] the relay rejected this page's hello; update the relay and @tabwire/page");
+          if (message.reason === "too-large") {
+            // The app's own doing, not the relay's: updating the relay wouldn't help.
+            console.error("[tabwire] the relay can't store this page's tools, resources and prompts: together they're over 1 MB. Offer fewer.");
+            return this.setState({ status: "unreachable", relay, notice: "too-large" });
+          }
           this.setState({ status: "relay-outdated", relay });
         }
         return;
-      case "call":
-        this.send({ type: "ack", id: message.id }); // before running: proves this socket is alive
-        void this.runCall(message);
+      case "call": {
+        if (!this.welcomed) return;
+        this.forgetOldCalls();
+        const known = this.calls.get(message.id);
+        if (!known) {
+          // The relay asks about a call whose `run` went to an earlier load of this tab: nobody here knows.
+          if (message.asking) {
+            this.calls.set(message.id, { state: "unknown", call: message, changedAt: Date.now() });
+            return this.send({ type: "ack", id: message.id, state: "unknown" });
+          }
+          this.calls.set(message.id, { state: "offered", call: message, ackedOn: this.ws, ackedAt: moment(), changedAt: Date.now() });
+          return this.send({ type: "ack", id: message.id, state: "new" });
+        }
+        // Offered again: a socket dropped and the relay asks what happened. Never start over here:
+        // a "run" for the earlier offer can no longer count.
+        if (known.state === "offered") this.setCallState(known, "refused");
+        if (known.state === "done") return this.send({ type: "result", id: message.id, ...known.answer });
+        return this.send({ type: "ack", id: message.id, state: known.state as "running" | "refused" | "unknown" });
+      }
+      case "run": {
+        const record = this.calls.get(message.id);
+        if (record?.state !== "offered") return;
+        // The go-ahead must come on the socket that acknowledged the offer, promptly. One that sat in
+        // a frozen tab may come after the relay answered the AI: running it then would surprise everyone.
+        if (record.ackedOn !== this.ws || !record.ackedAt || msSince(record.ackedAt) > RUN_WINDOW_MS) {
+          this.debug(`${describeCall(record.call)}: the go-ahead came too late; not running it`);
+          this.setCallState(record, "refused");
+          return this.send({ type: "ack", id: message.id, state: "refused" });
+        }
+        void this.runCall(record);
         return;
-      case "cancel":
-        this.inFlight.get(message.id)?.abort();
-        this.inFlight.delete(message.id);
+      }
+      case "cancel": {
+        const record = this.calls.get(message.id);
+        if (record?.state === "offered") this.setCallState(record, "refused");
+        record?.controller?.abort();
         return;
-    }
-  }
-
-  private async runCall(call: CallMessage): Promise<void> {
-    const controller = new AbortController();
-    this.inFlight.set(call.id, controller);
-    const started = Date.now();
-    this.debug(`call ${call.name} from ${call.client.name}`, call.arguments);
-    const reply = (result: ReturnType<typeof toCallToolResult>) => {
-      if (controller.signal.aborted) return this.debug(`call ${call.name} was cancelled by the relay`);
-      this.debug(`call ${call.name} ${result.isError ? "failed" : "done"} in ${Date.now() - started} ms`, result);
-      this.inFlight.delete(call.id);
-      this.send({ type: "result", id: call.id, result });
-    };
-
-    const tool = this.tools.get(call.name);
-    if (!tool) return reply(errorResult(`The tool "${call.name}" is no longer available in this page.`));
-
-    if (this.options.beforeAgentCall) {
-      try {
-        const readOnly = tool.annotations?.readOnlyHint === true;
-        await this.options.beforeAgentCall({ tool: call.name, args: call.arguments, client: call.client, readOnly, signal: controller.signal });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return reply(errorResult(fill(this.strings.refused, { message })));
       }
     }
+  }
 
+  private setCallState(record: CallRecord, state: CallRecord["state"]): void {
+    record.state = state;
+    record.changedAt = Date.now();
+    // Settled calls don't need their socket, nor their arguments (up to megabytes); don't keep them alive.
+    if (state !== "offered") record.ackedOn = undefined;
+    if (state === "done" || state === "refused" || state === "unknown") record.call = { ...record.call, params: {} };
+  }
+
+  private async runCall(record: CallRecord): Promise<void> {
+    const { call } = record;
+    const controller = new AbortController();
+    record.controller = controller;
+    this.setCallState(record, "running");
+    // The page keeps the time limit itself: the relay's cancel can be lost with its socket.
+    const timer = setTimeout(() => controller.abort(), call.timeoutMs);
+    // Also by the clock: after a freeze, the timer above fires late.
+    const ranAt = moment();
+    const outOfTime = () => controller.signal.aborted || msSince(ranAt) > call.timeoutMs;
+    const started = Date.now();
+    const what = describeCall(call);
+    this.debug(`${what} from ${call.client.name}`, call.params);
+    const reply = (answer: Answer) => {
+      clearTimeout(timer);
+      record.answer = answer;
+      this.setCallState(record, "done");
+      const failed = answer.error !== undefined || answer.result?.isError === true;
+      this.debug(`${what} ${failed ? "failed" : "done"} in ${Date.now() - started} ms${controller.signal.aborted ? " (after it was cancelled)" : ""}`, answer);
+      // On the current socket. If there's none, the relay offers the call again after reconnecting and gets this then.
+      this.send({ type: "result", id: call.id, ...answer });
+    };
+    const context: ToolContext = { client: call.client, signal: controller.signal, callId: call.id };
+    const params = call.params;
+
+    if (call.method === "tools/call") {
+      const name = String(params.name ?? "");
+      const args = isRecord(params.arguments) ? (params.arguments as JsonObject) : {};
+      const asResult = (result: CallToolResult) => reply({ result: result as unknown as JsonObject });
+      const tool = this.tools.get(name);
+      if (!tool) return asResult(errorResult(`The tool "${name}" is no longer available in this page.`));
+      const refusal = await this.askBeforeCall({ kind: "tool", name, args, readOnly: tool.annotations?.readOnlyHint === true }, context, outOfTime);
+      if (refusal) return asResult(errorResult(refusal));
+      try {
+        // A tool with an outputSchema gets its value as structuredContent, whatever its JSON type.
+        asResult(toCallToolResult(await tool.execute(args, context), this.strings, { structured: tool.outputSchema !== undefined }));
+      } catch (error) {
+        asResult(failure(error, this.strings));
+      }
+      return;
+    }
+
+    // Reads served by an exposed MCP server. Failures go back as JSON-RPC errors.
+    // Capped: a huge message would make the result too large to send, and the socket would close over it.
+    const fail = (message: string, code = INTERNAL_ERROR) => reply({ error: { code, message: message.slice(0, MAX_MESSAGE_CHARS) } });
+    const source = this.mcpSource;
+    // No MCP server (any more): the resource or prompt isn't there. "Not found", not "method not found":
+    // the relay always declares both.
+    if (!source) {
+      return call.method === "resources/read" ? fail(`Resource ${String(params.uri ?? "")} not found.`, RESOURCE_NOT_FOUND) : fail(`Prompt ${String(params.name ?? "")} not found.`, INVALID_PARAMS);
+    }
+    const refusal = await this.askBeforeCall({ ...readTarget(call.method, params), readOnly: true }, context, outOfTime);
+    if (refusal) return fail(refusal);
     try {
-      const value = await tool.execute(call.arguments, { client: call.client, signal: controller.signal });
-      reply(toCallToolResult(value, this.strings));
+      const result = await source.request(call.method, params, context);
+      const size = JSON.stringify(result).length;
+      if (size > MAX_RESULT_CHARS) return fail(fill(this.strings.tooLarge, { size: `${Math.round(size / 1024)} KB` }));
+      reply({ result });
     } catch (error) {
-      reply(failure(error, this.strings));
+      const code = isRecord(error) && typeof error.code === "number" ? error.code : INTERNAL_ERROR;
+      fail(error instanceof Error ? error.message : String(error), code);
     }
   }
 
+  /**
+   * Runs beforeAgentCall, if the app gave one. Returns the refusal message when it
+   * refused, or when time ran out meanwhile (a user prompt, say): nothing runs late.
+   */
+  private async askBeforeCall(call: Omit<AgentCall, "client" | "signal" | "callId">, context: ToolContext, outOfTime: () => boolean): Promise<string | undefined> {
+    if (!this.options.beforeAgentCall) return undefined;
+    try {
+      await this.options.beforeAgentCall({ ...call, client: context.client, signal: context.signal, callId: context.callId });
+    } catch (error) {
+      return fill(this.strings.refused, { message: error instanceof Error ? error.message : String(error) });
+    }
+    return outOfTime() ? "The call was cancelled before it ran. Nothing was changed." : undefined;
+  }
+
+  /** Before the welcome, only the hello goes out: the relay would refuse anything else and close the socket. */
   private send(message: PageMessage): void {
+    if (message.type !== "hello" && !this.welcomed) return;
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
   }
 
@@ -589,12 +898,29 @@ export class Tabwire {
     clearInterval(this.heartbeat);
     clearInterval(this.watch);
     clearTimeout(this.probeTimer);
-    for (const controller of this.inFlight.values()) controller.abort();
-    this.inFlight.clear();
     if (ws && ws.readyState <= WebSocket.OPEN) ws.close(code);
   }
 
+  /** The relay won't ask about these calls any more: stop running tools, and never start offered ones. */
+  private abortCalls(): void {
+    for (const record of this.calls.values()) {
+      if (record.state === "offered") this.setCallState(record, "refused");
+      record.controller?.abort();
+    }
+  }
+
+  /**
+   * Settled calls are forgotten after CALL_MEMORY_MS; running ones only once the relay can't ask about
+   * them any more (it answers within 280 s), so a tool that never settles doesn't stay forever.
+   */
+  private forgetOldCalls(): void {
+    const cutoff = Date.now() - CALL_MEMORY_MS;
+    for (const [id, record] of this.calls) if (record.changedAt < cutoff) this.calls.delete(id);
+  }
+
   private retryLater(status: "connecting" | "unreachable"): void {
+    // An attempt failed: a take-over asked for during it isn't carried to later, automatic ones.
+    this.takingOver = false;
     const relay = this.relay;
     this.setState({ ...this.state, status, ...(relay ? { relay } : {}) });
     clearTimeout(this.reconnectTimer);
@@ -633,6 +959,9 @@ export class Tabwire {
     this.stopped = true;
     this.takingOver = false;
     clearTimeout(this.reconnectTimer);
+    // Don't wait for the relay's close frame: "Use here" must work at once.
+    this.closeSocket(1000);
+    this.abortCalls();
     if (replaced) this.tabId = tabIdentity(true);
     const relay = this.relay;
     this.setState({ status: "in-use-elsewhere", ...(relay ? { relay } : {}), ...(connector ? { connector } : {}) });
@@ -648,10 +977,10 @@ export class Tabwire {
     void this.connect();
   }
 
-  private scheduleToolsUpdate(): void {
+  private scheduleCatalogUpdate(): void {
     clearTimeout(this.toolsTimer);
     this.toolsTimer = setTimeout(() => {
-      if (this.state.status === "connected") this.send({ type: "tools", tools: this.toolSpecs() });
+      if (this.state.status === "connected") this.send({ type: "catalog", catalog: this.catalog() });
     }, 50);
   }
 
@@ -730,7 +1059,11 @@ export function normalizeRelay(input: string): string | undefined {
 
 async function fetchInfo(relay: string): Promise<RelayInfo | "unreachable" | "not-a-relay"> {
   try {
-    const res = await fetch(`${relay}/v1/info`, { cache: "no-store" });
+    // A relay address that swallows requests must not keep the dialog waiting for minutes.
+    // (AbortSignal.timeout would be shorter, but iOS Safari has it only from 16.)
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    const res = await fetch(`${relay}/v1/info`, { cache: "no-store", signal: controller.signal }).finally(() => clearTimeout(timer));
     if (!res.ok) return "not-a-relay";
     const info: unknown = await res.json();
     if (!isRecord(info) || info.name !== "tabwire-relay" || typeof info.relayVersion !== "number" || !Array.isArray(info.protocols)) {
@@ -766,4 +1099,33 @@ function tabIdentity(renew = false): string {
   } catch {
     return fresh();
   }
+}
+
+/** JSON-RPC error codes, for reads that fail. */
+const INVALID_PARAMS = -32602;
+const INTERNAL_ERROR = -32603;
+/** MCP's "resource not found" (sent on as -32602 by the 2026-07-28 SDK). */
+const RESOURCE_NOT_FOUND = -32002;
+/** Longest error message a page sends. */
+const MAX_MESSAGE_CHARS = 2_000;
+
+/** What a read asks for, as beforeAgentCall sees it. */
+function readTarget(method: Exclude<CallMethod, "tools/call">, params: JsonObject): Pick<AgentCall, "kind" | "name" | "args"> {
+  if (method === "resources/read") return { kind: "resource", name: String(params.uri ?? ""), args: {} };
+  return { kind: "prompt", name: String(params.name ?? ""), args: isRecord(params.arguments) ? (params.arguments as JsonObject) : {} };
+}
+
+/** For debug logs: "tools/call level_up", "resources/read note://1". */
+function describeCall(call: CallMessage): string {
+  const params = call.params;
+  const target = call.method === "resources/read" ? params.uri : params.name;
+  return `${call.method} ${String(target ?? "")}`;
+}
+
+/** An address an app can fix its relay to: one normalizeRelay accepts, with a real host name (no typo like "User"). */
+function isUsableFixedRelay(relay: string): boolean {
+  const address = normalizeRelay(relay);
+  if (!address) return false;
+  const host = new URL(address).hostname;
+  return host.includes(".") || LOOPBACK_HOSTS.includes(host) || host.startsWith("[");
 }

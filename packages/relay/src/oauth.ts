@@ -2,12 +2,13 @@ import {
   AuthorizationError,
   CimdFetchError,
   OAuthAuthorizationServer,
+  OAuthError,
   OAuthResourceServer,
   type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
 import { secretsEqual } from "./crypto";
-import { hubFor, ownerOf, passphraseStamp, type Env, type GrantProps } from "./env";
-import { passphraseRefusal } from "./owner";
+import { ownerOf, passphraseStamp, type Env, type GrantProps } from "./env";
+import { passphraseRefusal, MAX_PASSPHRASE_CHARS } from "./owner";
 import { escapeHtml, htmlPage, messagePage } from "./html";
 import { formActionSource, hostOf, redirectTarget, type RedirectTarget } from "./redirects";
 import { handleMcp } from "./mcp";
@@ -22,6 +23,8 @@ export interface Tenant {
   resourceServer: OAuthResourceServer<Env, GrantProps>;
 }
 
+/** Tenants kept per isolate. Made-up app names create tenants too, so the cache is capped. */
+const MAX_TENANTS = 50;
 const tenants = new Map<string, Tenant>();
 
 /**
@@ -33,7 +36,12 @@ const tenants = new Map<string, Tenant>();
 export function tenantFor(origin: string, app: string): Tenant {
   const key = `${origin} ${app}`;
   const cached = tenants.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // Most recently used last: the oldest is dropped first.
+    tenants.delete(key);
+    tenants.set(key, cached);
+    return cached;
+  }
 
   const issuer = `${origin}/s/${app}`;
   const resource = `${issuer}/mcp`;
@@ -41,6 +49,9 @@ export function tenantFor(origin: string, app: string): Tenant {
     issuer,
     resources: [resource],
     clientRegistrationEndpoint: `${issuer}/register`,
+    // A day, not the default hour: each refresh writes to KV, and the free plan allows 1,000 writes
+    // a day. Revocation stays immediate: every request checks the passphrase stamp (validateToken).
+    accessTokenTTL: 24 * 3600,
     clientIdMetadataDocumentEnabled: true,
     scopesSupported: [SCOPE],
     // Cursor signs in with cursor://… The library would refuse every app scheme; redirects.ts
@@ -48,6 +59,18 @@ export function tenantFor(origin: string, app: string): Tenant {
     allowPrivateUseRedirectUris: true,
     // No cached copy of client metadata documents: storing one is a KV write anyone could trigger.
     clientIdMetadataDocumentFallback: false,
+    // A grant from before the passphrase changed can't be refreshed: the client signs in again.
+    tokenExchangeCallback: async ({ props, env }) => {
+      // No passphrase at all is a broken deploy, not a revocation: invalid_grant would make the
+      // library delete every grant for good.
+      if (!env.OWNER_PASSPHRASE) {
+        throw new OAuthError("temporarily_unavailable", { description: "The relay has no passphrase set. Run npx tabwire-relay deploy.", statusCode: 503 });
+      }
+      const current = await passphraseStamp(env);
+      if (!(await secretsEqual((props as GrantProps).stamp ?? "", current))) {
+        throw new OAuthError("invalid_grant", { description: "The relay's passphrase changed. Sign in again." });
+      }
+    },
   });
   const resourceServer = new OAuthResourceServer<Env, GrantProps>({
     resourceMetadata: {
@@ -67,65 +90,74 @@ export function tenantFor(origin: string, app: string): Tenant {
   });
   const tenant = { issuer, resource, authServer, resourceServer };
   tenants.set(key, tenant);
+  if (tenants.size > MAX_TENANTS) tenants.delete(tenants.keys().next().value!);
   return tenant;
 }
 
-/** `GET|POST /s/<app>/authorize`: the consent page, gated by the owner passphrase. */
+/**
+ * `GET|POST /s/<app>/authorize`: the consent page, gated by the owner passphrase.
+ *
+ * Nothing is stored until the passphrase is right. Showing the page writes no
+ * consent record: anyone can load it, and every KV write counts against the
+ * free plan's daily 1,000. The form posts back to the same URL, so the POST
+ * re-reads the request from the query, checks the passphrase, and only then
+ * completes the authorization. The passphrase also stands in for a CSRF token:
+ * a forged POST can't know it.
+ */
 export async function handleAuthorize(request: Request, env: Env, app: string, tenant: Tenant): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+  }
   const oauth = tenant.authServer.getOAuthApi(env);
+  const requestedRedirect = new URL(request.url).searchParams.get("redirect_uri") ?? "";
   try {
+    const authRequest = await oauth.parseAuthRequest(request);
+    const target = redirectTarget(authRequest.redirectUri, env.ALLOWED_REDIRECT_URIS);
+    if (!target) return redirectNotAllowed(authRequest.redirectUri);
+
     if (request.method === "GET") {
-      const authRequest = await oauth.parseAuthRequest(request);
-      const target = redirectTarget(authRequest.redirectUri, env.ALLOWED_REDIRECT_URIS);
-      if (!target) return redirectNotAllowed(authRequest.redirectUri);
       const details = await oauth.describeConsent(authRequest);
-      const origins = await hubFor(env, app).enrolledOrigins();
-      const consent = await oauth.beginConsent(authRequest);
       return htmlPage({
         title: `Allow ${details.clientName}?`,
-        body: consentBody(app, details, target, origins, consent.handle),
-        headers: consent.headers,
+        body: consentBody(app, details, target),
         // Allowing sends the browser on to the client; the policy must let that redirect through.
         formAction: formActionSource(authRequest.redirectUri),
       });
     }
 
-    if (request.method === "POST") {
-      const form = await request.formData();
-      const handle = String(form.get("handle") ?? "");
-      if (form.get("decision") !== "approve") {
-        const denied = await oauth.denyConsent(request, handle);
-        return new Response(null, { status: 302, headers: denied.headers });
-      }
-
-      // Check the passphrase before touching the handle, so a typo can be retried with Back.
-      const check = await ownerOf(env).checkPassphrase(String(form.get("passphrase") ?? ""));
-      if (!check.ok) {
-        const { message, status } = passphraseRefusal(check);
-        return messagePage("Not allowed", check.reason === "wrong" ? `${message} Go back and try again.` : message, status);
-      }
-
-      const approved = await oauth.approveConsent(request, handle, { scope: [SCOPE] });
-      if (!redirectTarget(approved.request.redirectUri, env.ALLOWED_REDIRECT_URIS)) return redirectNotAllowed(approved.request.redirectUri);
-      const client = await oauth.lookupClient(approved.request.clientId);
-      const props: GrantProps = { app, clientName: client?.clientName ?? approved.request.clientId, stamp: await passphraseStamp(env) };
-      const { redirectTo } = await oauth.completeAuthorization({
-        request: approved.request,
-        userId: "owner",
-        metadata: { app },
-        scope: approved.request.scope,
-        props,
-      });
-      approved.headers.set("Location", redirectTo);
-      return new Response(null, { status: 302, headers: approved.headers });
+    const form = await request.formData();
+    const { redirectUri, state, issuer } = authRequest;
+    if (form.get("decision") !== "approve") {
+      const denied = new AuthorizationError("access_denied", { description: "The relay owner denied access.", redirectUri, state, ...(issuer ? { issuer } : {}) });
+      return denied.redirectTo ? Response.redirect(denied.redirectTo, 302) : messagePage("Denied", "You denied access. You can close this window.", 200);
     }
 
-    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    const typed = String(form.get("passphrase") ?? "");
+    const check = typed.length > MAX_PASSPHRASE_CHARS ? ({ ok: false, reason: "wrong" } as const) : await ownerOf(env).checkPassphrase(typed);
+    if (!check.ok) {
+      const { message, status } = passphraseRefusal(check);
+      return messagePage("Not allowed", check.reason === "wrong" ? `${message} Go back and try again.` : message, status);
+    }
+
+    const client = await oauth.lookupClient(authRequest.clientId);
+    const props: GrantProps = { app, clientName: client?.clientName ?? authRequest.clientId, stamp: await passphraseStamp(env) };
+    const { redirectTo } = await oauth.completeAuthorization({
+      request: { ...authRequest, scope: [SCOPE] },
+      userId: "owner",
+      metadata: { app },
+      scope: [SCOPE],
+      props,
+    });
+    return Response.redirect(redirectTo, 302);
   } catch (error) {
-    if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
+    // The library builds error redirects to any address the client registered; follow only the ones we'd sign in to.
+    if (error instanceof AuthorizationError && error.redirectTo && redirectTarget(requestedRedirect, env.ALLOWED_REDIRECT_URIS)) {
+      return Response.redirect(error.redirectTo, 302);
+    }
     if (error instanceof AuthorizationError) return messagePage("Can't authorize", error.description ?? "The request was invalid.");
     if (error instanceof CimdFetchError) return messagePage("Can't authorize", "This client could not be verified.");
-    throw error;
+    console.error("[authorize]", error);
+    return messagePage("Something went wrong", "The relay couldn't finish this sign-in. Start it again from your AI app.", 500);
   }
 }
 
@@ -138,25 +170,25 @@ function redirectNotAllowed(redirectUri: string): Response {
   );
 }
 
-function consentBody(app: string, details: ConsentDescription, target: RedirectTarget, origins: string[], handle: string): string {
+function consentBody(app: string, details: ConsentDescription, target: RedirectTarget): string {
   const who = details.clientDomain
     ? `<dd>${escapeHtml(details.clientName)} <span class="muted">(${escapeHtml(details.clientDomain)})</span></dd>`
     : `<dd>${escapeHtml(details.clientName)} <span class="muted">(name not verified)</span></dd>`;
-  const pages = origins.length
-    ? origins.map((o) => `<dd>${escapeHtml(o)}</dd>`).join("")
-    : `<dd class="warn">No browser is connected to this app yet. Use the app's Connect button first.</dd>`;
+  // A link to this page can come from someone else, for their own Claude or ChatGPT account.
+  const warning =
+    target.kind === "local"
+      ? "This sends access to a program on your computer. Continue only if you just started signing in from it, for example in Claude Code or Cursor."
+      : `Continue only if you just started adding ${escapeHtml(app)} in ${escapeHtml(target.name)} yourself. A link from someone else could connect their account instead.`;
   return `
 <h1>Allow ${escapeHtml(details.clientName)} to use ${escapeHtml(app)}?</h1>
-<p>Calls go to whichever of the app's tabs below was active last.</p>
+<p>Calls go to the tab of ${escapeHtml(app)} that holds its connection.</p>
 <dl class="card">
   <dt>App</dt><dd>${escapeHtml(app)}</dd>
-  <dt>Connected pages</dt>${pages}
   <dt>Client</dt>${who}
   <dt>Access goes to</dt><dd>${escapeHtml(target.name)} <span class="muted">(${escapeHtml(details.redirectHost)})</span></dd>
 </dl>
-${target.kind === "local" ? `<p class="warn">This sends access to a program on your computer. Continue only if you just started signing in from it, for example in Claude Code or Cursor.</p>` : ""}
+<p class="warn">${warning}</p>
 <form method="post">
-  <input type="hidden" name="handle" value="${escapeHtml(handle)}">
   <label for="passphrase">Owner passphrase</label>
   <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" autofocus>
   <div class="actions">

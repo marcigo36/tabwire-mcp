@@ -4,8 +4,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   // global_fetch_strictly_public: required by workers-oauth-provider to fetch
-  // Client ID Metadata Documents safely.
-  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // Client ID Metadata Documents safely. enable_request_signal: an AI client that
+  // disconnects aborts request.signal, so a call it gave up on never starts.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public", "enable_request_signal"],
   "durable_objects": {
     "bindings": [
       { "name": "APP_HUB", "class_name": "AppHub" },

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CONFIG_DIR, devPassphrase, forgetRelay, generatePassphrase, rememberRelay } from "./store.js";
 import { UserError, accent, ask, askSecret, bold, choose, confirm, cyan, detail, dim, fail, interactive, log, ok, step, title, warn } from "./ui.js";
-import { parseJsonOutput, spawnWrangler, wrangler, wranglerOk } from "./wrangler.js";
+import { parseJsonOutput, spawnWrangler, stopProcess, wrangler, wranglerOk } from "./wrangler.js";
 
 const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 const RELAY_DIR = fileURLToPath(new URL("../relay/", import.meta.url));
@@ -15,6 +16,8 @@ const BUNDLE = JSON.parse(readFileSync(join(RELAY_DIR, "settings.json"), "utf8")
 const DEFAULT_NAME = "tabwire-relay";
 const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const MIN_PASSPHRASE = 10;
+/** Wrangler's own minimum. */
+const MIN_NODE = "22.12.0";
 
 const HELP = `
   ${accent("◆")} ${bold("tabwire-relay")} ${dim(`v${VERSION}`)}
@@ -31,7 +34,7 @@ const HELP = `
 
   ${bold("Options")}
     --name <name>      Worker name ${dim(`(default: ${DEFAULT_NAME})`)}
-    --account <id>     Cloudflare account id or name, if your login has several
+    --account <id>     Cloudflare account id (or name), if your login has several
     --port <port>      Port for dev ${dim("(default: 8787)")}
     -h, --help         Show this help
     -v, --version      Show the version
@@ -44,23 +47,37 @@ interface Flags {
 }
 
 async function main(argv: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    options: {
-      name: { type: "string" },
-      account: { type: "string" },
-      port: { type: "string" },
-      help: { type: "boolean", short: "h" },
-      version: { type: "boolean", short: "v" },
-    },
-  });
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        name: { type: "string" },
+        account: { type: "string" },
+        port: { type: "string" },
+        help: { type: "boolean", short: "h" },
+        version: { type: "boolean", short: "v" },
+      },
+    });
+  } catch (error) {
+    // Node's message runs on with advice about positional arguments; its first sentence says it.
+    const message = error instanceof Error ? error.message.split(/\.\s/)[0]! : String(error);
+    throw new UserError(`${message.replace(/\.$/, "")}.`, "Run npx tabwire-relay --help to see the options.");
+  }
+  const { values, positionals } = parsed;
   if (values.version) return log(VERSION);
   const command = positionals[0];
+  // Anything after the command would be silently ignored: `deploy my-relay` would deploy the default relay.
+  if (positionals.length > 1) {
+    throw new UserError(`Unexpected "${positionals[1]}".`, `Did you mean --name ${positionals[1]}? Run npx tabwire-relay --help to see the options.`);
+  }
   if (values.help || !command) return log(HELP);
+  requireNode();
 
   const name = values.name ?? DEFAULT_NAME;
   if (!WORKER_NAME.test(name)) throw new UserError(`"${name}" isn't a valid Worker name: use lowercase letters, digits and dashes.`);
+  if (values.port !== undefined && !/^\d{1,5}$/.test(values.port)) throw new UserError(`"${values.port}" isn't a valid port.`);
   const port = Number(values.port ?? 8787);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new UserError(`"${values.port}" isn't a valid port.`);
   const flags: Flags = { name, port, ...(values.account ? { account: values.account } : {}) };
@@ -79,6 +96,13 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
+function requireNode(): void {
+  const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
+  const [needMajor = 0, needMinor = 0] = MIN_NODE.split(".").map(Number);
+  if (major > needMajor || (major === needMajor && minor >= needMinor)) return;
+  throw new UserError(`tabwire-relay needs Node.js ${MIN_NODE} or newer, because Wrangler does. This is Node.js ${process.versions.node}.`);
+}
+
 // ── Commands ─────────────────────────────────────────────────────────────────
 
 async function deploy(flags: Flags): Promise<void> {
@@ -86,14 +110,10 @@ async function deploy(flags: Flags): Promise<void> {
   const account = await cloudflareAccount(flags.account);
   const run = { accountId: account.id };
 
-  const kvTitle = `${flags.name}-oauth`;
-  const kvId = await step(
-    "Storage for AI sign-ins",
-    async () => (await findNamespace(kvTitle, run)) ?? (await createNamespace(kvTitle, run)),
-    () => `Storage for AI sign-ins ${dim(kvTitle)}`,
-  );
-
+  // Checked before anything is created: a Worker of that name that isn't a relay stops the deploy untouched.
   const secrets = await workerSecrets(flags.name, run);
+  // A relay always has its passphrase from its first upload. A Worker without one is something else.
+  if (secrets && !secrets.includes("OWNER_PASSPHRASE")) throw notARelay(flags.name, account.name);
   let newPassphrase: { value: string; generated: boolean } | undefined;
   if (!secrets?.includes("OWNER_PASSPHRASE")) {
     log();
@@ -104,15 +124,56 @@ async function deploy(flags: Flags): Promise<void> {
     log();
   }
 
+  const kvTitle = `${flags.name}-oauth`;
+  const existingKv = await findNamespace(kvTitle, run);
+  // No relay of this name, but a namespace with its storage's title: perhaps an earlier relay's, perhaps
+  // something else's. The relay would write sign-ins into it, and remove would delete it.
+  if (existingKv && !secrets) {
+    if (interactive) {
+      if (!(await confirm(`A storage namespace called ${kvTitle} already exists in ${account.name}. Use it for this relay?`))) {
+        throw new UserError("Nothing was changed.", `Pick another relay name with --name, or delete the namespace ${kvTitle} first.`);
+      }
+    } else {
+      warn(`Using the storage namespace ${kvTitle} that already exists in ${account.name}.`);
+    }
+  }
+  const kvId = await step(
+    "Storage for AI sign-ins",
+    async () => existingKv ?? (await createNamespace(kvTitle, run)),
+    () => `Storage for AI sign-ins ${dim(kvTitle)}`,
+  );
+
   const dir = workerDir({ name: flags.name, kvId });
+  const removeDir = () => rmSync(dir, { recursive: true, force: true });
+  // The folder may hold the new passphrase: don't leave it behind on Ctrl+C or a closed terminal.
+  /** The upload finished: the relay has the passphrase, whatever happens next. */
+  let uploaded = false;
+  const interrupted = (signal: NodeJS.Signals) => {
+    // Stopped mid-deploy: the relay may already use the generated passphrase. Shown before anything that could fail.
+    if (newPassphrase?.generated) {
+      showPassphrase(
+        "Owner passphrase",
+        newPassphrase.value,
+        uploaded ? "Your relay uses it. Save it now." : "If the relay was created before you stopped, this is its passphrase. Save it, then run deploy again.",
+      );
+    }
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // Windows can hold the folder a moment longer; the passphrase in it is cleaned up with the temp folder.
+    }
+    process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGHUP" ? 1 : 15));
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.once(signal, interrupted);
   try {
     const args = ["deploy", "-c", join(dir, "wrangler.json")];
+    const secretsFile = join(dir, "secrets.json");
     if (newPassphrase) {
-      const secretsFile = join(dir, "secrets.json");
       writeFileSync(secretsFile, JSON.stringify({ OWNER_PASSPHRASE: newPassphrase.value }), { mode: 0o600 });
       args.push("--secrets-file", secretsFile);
     }
-    const output = await step(`Deploying relay version ${BUNDLE.relayVersion}`, async () => {
+    const deployWorker = async (): Promise<string> => {
       for (let attempt = 1; ; attempt++) {
         const result = await wrangler(args, { ...run, cwd: dir });
         const text = `${result.stdout}\n${result.stderr}`;
@@ -131,11 +192,36 @@ async function deploy(flags: Flags): Promise<void> {
         }
         throw new UserError("Cloudflare didn't accept the deploy.", text.trim());
       }
-    });
+    };
+    let output: string;
+    try {
+      output = await step(`Deploying relay version ${BUNDLE.relayVersion}`, deployWorker);
+    } catch (error) {
+      // The upload may have gone through with the generated passphrase: never lose it. Shown unless
+      // Cloudflare positively says there's no relay (a failed check could hide one that has it).
+      if (newPassphrase?.generated) {
+        const after = await workerSecrets(flags.name, run).catch(() => "unknown" as const);
+        if (after === "unknown" || after?.includes("OWNER_PASSPHRASE")) {
+          showPassphrase("Owner passphrase", newPassphrase.value, "The relay may have been created with it, although the deploy didn't finish. Save it now, then run deploy again.");
+        }
+      }
+      throw error;
+    }
+    uploaded = true;
+    rmSync(secretsFile, { force: true });
+    // Show a generated passphrase the moment it's live, before anything else can fail or be interrupted.
+    if (newPassphrase?.generated) {
+      showPassphrase("Owner passphrase", newPassphrase.value, "Save it in your password manager now. It isn't stored anywhere you can read it back.");
+    }
     const url = /https:\/\/[^\s]+\.workers\.dev/.exec(output)?.[0];
     if (!url) throw new UserError("Deployed, but Wrangler didn't print the relay's address.", output.trim());
 
-    rememberRelay({ name: flags.name, url, accountId: account.id, accountName: account.name, kvId });
+    try {
+      rememberRelay({ name: flags.name, url, accountId: account.id, accountName: account.name, kvId });
+    } catch (error) {
+      // The relay is deployed either way; its address is printed below.
+      warn(`Couldn't note the relay in ${CONFIG_DIR}: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const online = await step("Waiting for the relay to come online", () => waitForRelay(url), (up) =>
       up ? "Relay is online" : "Relay deployed; its address can take a minute to start working",
     );
@@ -144,12 +230,6 @@ async function deploy(flags: Flags): Promise<void> {
     log();
     log(`  ${bold("Your relay address")}`);
     log(`  ${accent(url)}`);
-    if (newPassphrase?.generated) {
-      log();
-      log(`  ${bold("Owner passphrase")}`);
-      log(`  ${accent(newPassphrase.value)}`);
-      log(`  ${dim("Save it in your password manager now. It isn't stored anywhere you can read it back.")}`);
-    }
     log();
     log(`  ${bold("Next")}`);
     log(`  1. Open an app that supports Tabwire and press its Connect button.`);
@@ -157,19 +237,40 @@ async function deploy(flags: Flags): Promise<void> {
     log(`  3. The app shows its MCP address. Add it to your AI app: in Claude, open`);
     log(`     Settings › Connectors › Add custom connector; elsewhere, add a remote MCP server.`);
     log();
-    log(`  ${dim("Update later with")} npx tabwire-relay@latest deploy${flags.name === DEFAULT_NAME ? "" : ` --name ${flags.name}`}`);
+    log(`  ${dim("Update later with")} npx tabwire-relay@latest deploy${flags.name === DEFAULT_NAME ? "" : ` --name ${flags.name}`}${flags.account ? ` --account ${flags.account}` : ""}`);
     log();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    for (const signal of signals) process.off(signal, interrupted);
+    removeDir();
   }
+}
+
+function notARelay(name: string, accountName: string): UserError {
+  return new UserError(
+    `A Worker called "${name}" already exists in ${accountName}, and it isn't a Tabwire relay.`,
+    "Nothing was changed. Pick another name with --name.",
+  );
+}
+
+function showPassphrase(heading: string, value: string, note: string): void {
+  log();
+  log(`  ${bold(heading)}`);
+  log(`  ${accent(value)}`);
+  log(`  ${dim(note)}`);
+  log();
 }
 
 async function changePassphrase(flags: Flags): Promise<void> {
   title(`passphrase ${dim(flags.name)}`);
   const account = await cloudflareAccount(flags.account);
   const run = { accountId: account.id };
-  if (!(await workerSecrets(flags.name, run))) {
-    throw new UserError(`There's no relay called "${flags.name}" in ${account.name}. Run npx tabwire-relay deploy first.`);
+  const secrets = await workerSecrets(flags.name, run);
+  if (!secrets) throw new UserError(`There's no relay called "${flags.name}" in ${account.name}. Run npx tabwire-relay deploy first, or pass the relay's --name.`);
+  if (!secrets.includes("OWNER_PASSPHRASE")) throw notARelay(flags.name, account.name);
+  // Without a person to confirm, a new passphrase must be given: generating one would sign everyone out
+  // and leave the only copy in whatever log captured the output.
+  if (!interactive && !process.env.TABWIRE_PASSPHRASE) {
+    throw new UserError("Run this in a terminal to confirm, or set TABWIRE_PASSPHRASE to the new passphrase.");
   }
 
   log();
@@ -178,16 +279,17 @@ async function changePassphrase(flags: Flags): Promise<void> {
   log();
   if (interactive && !(await confirm("Change the passphrase?"))) return log(`\n  Nothing changed.\n`);
   const passphrase = await choosePassphrase();
-  await step("Saving the new passphrase", () =>
-    wranglerOk(["secret", "put", "OWNER_PASSPHRASE", "--name", flags.name], { ...run, input: passphrase.value }, "Cloudflare didn't accept the new passphrase."),
-  );
-  log();
-  if (passphrase.generated) {
-    log(`  ${bold("New owner passphrase")}`);
-    log(`  ${accent(passphrase.value)}`);
-    log(`  ${dim("Save it in your password manager now.")}`);
-    log();
+  // Shown before saving: if saving is interrupted after Cloudflare took it, it isn't lost.
+  if (passphrase.generated) showPassphrase("New owner passphrase", passphrase.value, "Save it in your password manager now. It takes effect once saved below.");
+  try {
+    await step("Saving the new passphrase", () =>
+      wranglerOk(["secret", "put", "OWNER_PASSPHRASE", "--name", flags.name], { ...run, input: passphrase.value }, "Cloudflare didn't accept the new passphrase."),
+    );
+  } catch (error) {
+    if (passphrase.generated) warn("The passphrase above wasn't saved: the old one may still be in use. Run this again.");
+    throw error;
   }
+  log();
   log(`  Done. Connect your browsers and AI apps again with the new passphrase.`);
   log();
 }
@@ -196,7 +298,9 @@ async function remove(flags: Flags): Promise<void> {
   title(`remove ${dim(flags.name)}`);
   const account = await cloudflareAccount(flags.account);
   const run = { accountId: account.id };
-  const exists = (await workerSecrets(flags.name, run)) !== undefined;
+  const secrets = await workerSecrets(flags.name, run);
+  if (secrets && !secrets.includes("OWNER_PASSPHRASE")) throw notARelay(flags.name, account.name);
+  const exists = secrets !== undefined;
   const kvTitle = `${flags.name}-oauth`;
   const kvId = await findNamespace(kvTitle, run);
   if (!exists && !kvId) {
@@ -205,8 +309,14 @@ async function remove(flags: Flags): Promise<void> {
   }
 
   log();
-  log(`  This deletes the relay ${bold(flags.name)} from ${bold(account.name)}, with every browser`);
-  log(`  connection and AI sign-in it holds. Apps and their data aren't touched.`);
+  if (exists) {
+    log(`  This deletes the relay ${bold(flags.name)} from ${bold(account.name)}, with every browser`);
+    log(`  connection and AI sign-in it holds. Apps and their data aren't touched.`);
+  } else {
+    // Only a namespace with the matching title: it may belong to something else.
+    log(`  There's no relay called ${bold(flags.name)} in ${bold(account.name)}, but there is a storage`);
+    log(`  namespace called ${bold(kvTitle)}. This deletes that namespace and everything in it.`);
+  }
   log();
   if (!interactive) throw new UserError("Run remove in a terminal: it asks you to confirm.");
   if ((await ask(`Type ${bold(flags.name)} to confirm:`)) !== flags.name) return log(`\n  Nothing removed.\n`);
@@ -218,7 +328,12 @@ async function remove(flags: Flags): Promise<void> {
       wranglerOk(["kv", "namespace", "delete", "--namespace-id", kvId], { ...run, input: "y\n" }, "Couldn't delete the storage."),
     );
   }
-  forgetRelay(flags.name);
+  try {
+    forgetRelay(flags.name);
+  } catch (error) {
+    // Removed either way; only the local note of it couldn't be updated.
+    warn(error instanceof Error ? error.message : String(error));
+  }
   log();
   log(`  Removed. ${dim("Deploy a fresh one any time with")} npx tabwire-relay deploy`);
   log();
@@ -226,6 +341,9 @@ async function remove(flags: Flags): Promise<void> {
 
 async function dev(flags: Flags): Promise<void> {
   title("dev");
+  if (!(await portIsFree(flags.port))) {
+    throw new UserError(`Port ${flags.port} is already in use.`, `Stop what's running there, or pick another port with --port.`);
+  }
   const passphrase = devPassphrase();
   const stateDir = join(CONFIG_DIR, "dev-state");
   mkdirSync(stateDir, { recursive: true });
@@ -237,7 +355,13 @@ async function dev(flags: Flags): Promise<void> {
     ["dev", "-c", join(dir, "wrangler.json"), "--port", String(flags.port), "--persist-to", stateDir, "--env-file", envFile, "--show-interactive-dev-session=false"],
     { cwd: dir },
   );
-  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  const cleanup = () => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // Windows can hold files a moment after the process ends; the temp folder is cleaned up eventually.
+    }
+  };
   let ready = false;
   let early = "";
   const forward = (chunk: Buffer) => {
@@ -251,9 +375,13 @@ async function dev(flags: Flags): Promise<void> {
   child.stdout?.on("data", forward);
   child.stderr?.on("data", forward);
 
-  const stop = () => child.kill("SIGINT");
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  let stopping = false;
+  const stop = () => {
+    // A second Ctrl+C means it: end Wrangler and everything it started, now.
+    stopProcess(child, stopping);
+    stopping = true;
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
   const exited = new Promise<number>((resolve) => child.on("exit", (code) => resolve(code ?? 0)));
 
   const url = `http://localhost:${flags.port}`;
@@ -271,9 +399,10 @@ async function dev(flags: Flags): Promise<void> {
     return false;
   }, () => "Relay running on this computer");
   if (!up) {
-    child.kill("SIGINT");
+    stopProcess(child);
     await exited;
     cleanup();
+    if (stopping) return log(`\n  Stopped.\n`);
     throw new UserError(`The relay didn't start on port ${flags.port}.`, early);
   }
   ready = true;
@@ -291,7 +420,8 @@ async function dev(flags: Flags): Promise<void> {
 
   const code = await exited;
   cleanup();
-  process.exitCode = code === 0 || code === 130 ? 0 : code;
+  // Stopped by Ctrl+C: a clean exit, whatever code the forced stop left (taskkill /F on Windows).
+  process.exitCode = stopping || code === 0 || code === 130 ? 0 : code;
 }
 
 // ── Cloudflare ───────────────────────────────────────────────────────────────
@@ -302,19 +432,26 @@ interface Account {
 }
 
 /** Logs in if needed, then picks the account to use. */
-async function cloudflareAccount(wanted?: string): Promise<Account> {
-  let who = await whoami();
+async function cloudflareAccount(fromFlag?: string): Promise<Account> {
+  const wanted = fromFlag ?? process.env.CLOUDFLARE_ACCOUNT_ID;
+  let who = await whoami(wanted);
   if (!who) {
     if (!interactive) throw new UserError("Not logged in to Cloudflare. Run this in a terminal, or set CLOUDFLARE_API_TOKEN.");
     log(`  Log in to Cloudflare in the browser window that opens. A free account is enough.`);
     log();
     await wrangler(["login"], { inherit: true });
     log();
-    who = await whoami();
+    who = await whoami(wanted);
     if (!who) throw new UserError("Still not logged in to Cloudflare.");
   }
   const accounts = who.accounts;
-  if (accounts.length === 0) throw new UserError("This Cloudflare login has no accounts.");
+  // An API token without permission to list accounts: trust the id we were given.
+  if (accounts.length === 0 && wanted) {
+    // Only an id can be used blind: a name can't be checked without listing accounts.
+    if (!/^[0-9a-f]{32}$/.test(wanted)) throw new UserError(`"${wanted}" isn't an account id, and this API token can't list accounts to find it by name. Pass the account id.`);
+    accounts.push({ id: wanted, name: wanted });
+  }
+  if (accounts.length === 0) throw new UserError("This Cloudflare login shows no accounts. Pass --account <id> or set CLOUDFLARE_ACCOUNT_ID.");
 
   let account: Account | undefined;
   if (wanted) {
@@ -330,15 +467,23 @@ async function cloudflareAccount(wanted?: string): Promise<Account> {
   return account!;
 }
 
-async function whoami(): Promise<{ accounts: Account[] } | undefined> {
+/**
+ * The login's accounts, or undefined when not logged in. Any other failure (a bad
+ * API token, no network) stops with Wrangler's own words, except for an API token
+ * that may not list accounts while the account id was given: that one is trusted.
+ */
+async function whoami(wanted: string | undefined): Promise<{ accounts: Account[] } | undefined> {
   const result = await wrangler(["whoami", "--json"]);
-  if (result.code !== 0) return undefined;
+  let parsed: { loggedIn?: boolean; accounts?: Account[] } | undefined;
   try {
-    const parsed = parseJsonOutput<{ loggedIn?: boolean; accounts?: Account[] }>(result.stdout);
-    return parsed.loggedIn ? { accounts: (parsed.accounts ?? []).map(({ id, name }) => ({ id, name })) } : undefined;
+    parsed = parseJsonOutput(result.stdout);
   } catch {
-    return undefined;
+    // not JSON: Wrangler printed an error instead
   }
+  if (parsed?.loggedIn === false) return undefined;
+  if (parsed?.loggedIn) return { accounts: (parsed.accounts ?? []).map(({ id, name }) => ({ id, name })) };
+  if (process.env.CLOUDFLARE_API_TOKEN && wanted) return { accounts: [] };
+  throw new UserError("Couldn't check your Cloudflare login.", `${result.stdout}\n${result.stderr}`.trim());
 }
 
 async function findNamespace(kvTitle: string, run: { accountId: string }): Promise<string | undefined> {
@@ -393,11 +538,19 @@ function isMissingWorker(output: string): boolean {
   return /Worker "[^"]*" not found|\[code: 10007\]|does not exist on your account/i.test(output);
 }
 
+function portIsFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(false));
+    server.listen(port, () => server.close(() => resolve(true)));
+  });
+}
+
 async function waitForRelay(url: string): Promise<boolean> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${url}/v1/info`);
+      const res = await fetch(`${url}/v1/info`, { signal: AbortSignal.timeout(10_000) });
       if (res.ok && ((await res.json()) as { name?: string }).name === "tabwire-relay") return true;
     } catch {
       // DNS for a new workers.dev address can take a moment
@@ -411,9 +564,13 @@ async function waitForRelay(url: string): Promise<boolean> {
 
 /** Asks for a passphrase, or makes one. Without a terminal: TABWIRE_PASSPHRASE, or a generated one. */
 async function choosePassphrase(): Promise<{ value: string; generated: boolean }> {
-  const fromEnv = process.env.TABWIRE_PASSPHRASE;
+  // Only without a terminal: someone at the keyboard choosing a passphrase (say, after a leak) must
+  // never get an old one from their environment instead.
+  const fromEnv = interactive ? undefined : process.env.TABWIRE_PASSPHRASE;
+  if (interactive && process.env.TABWIRE_PASSPHRASE) log(`  ${dim("TABWIRE_PASSPHRASE is set but not used here: in a terminal, you choose.")}`);
   if (fromEnv) {
     if (fromEnv.length < MIN_PASSPHRASE) throw new UserError(`TABWIRE_PASSPHRASE must be at least ${MIN_PASSPHRASE} characters.`);
+    if (fromEnv !== fromEnv.trim()) throw new UserError("TABWIRE_PASSPHRASE must not start or end with a space.");
     return { value: fromEnv, generated: false };
   }
   if (!interactive) return { value: generatePassphrase(), generated: true };
@@ -423,6 +580,11 @@ async function choosePassphrase(): Promise<{ value: string; generated: boolean }
     if (!first) return { value: generatePassphrase(), generated: true };
     if (first.length < MIN_PASSPHRASE) {
       fail(`Use at least ${MIN_PASSPHRASE} characters.`);
+      continue;
+    }
+    // Cloudflare trims a secret set through `wrangler secret put`; a space at the end would be lost.
+    if (first !== first.trim()) {
+      fail("Don't start or end it with a space.");
       continue;
     }
     if ((await askSecret("Type it again:")) === first) return { value: first, generated: false };
@@ -440,5 +602,5 @@ main(process.argv.slice(2)).catch((error: unknown) => {
     if (error instanceof Error && error.stack) detail(error.stack);
   }
   log();
-  process.exitCode = 1;
+  process.exitCode = error instanceof UserError ? error.exitCode : 1;
 });

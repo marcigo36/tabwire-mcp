@@ -27,7 +27,12 @@ export interface Strings {
   reload: string;
   statusConnected: string;
   statusUnreachable: string;
+  /** The relay refused this app's tools, resources and prompts as too large: the app's to fix. */
+  catalogTooLarge: string;
   retry: string;
+  /** After the app disconnected: the status, and the button that connects again. */
+  statusDisconnected: string;
+  reconnect: string;
   /** Another tab or browser holds the app's connection. */
   statusInUse: string;
   useHere: string;
@@ -46,6 +51,7 @@ export interface Strings {
   failed: string;
   /** `beforeAgentCall` refused the call. */
   refused: string;
+  /** A result over the size limit; `{size}` is its size. */
   tooLarge: string;
 }
 
@@ -56,7 +62,7 @@ export const defaultStrings: Strings = {
   relayHelp: "Setting up a relay prints its address, for example https://tabwire-relay.you.workers.dev. You only paste it once in this browser.",
   relayPlaceholder: "https://tabwire-relay.you.workers.dev",
   relaySave: "Continue",
-  relayInvalid: "That isn't a web address.",
+  relayInvalid: "That isn't a relay address. Use https://, or http:// only for localhost.",
   relayUnreachable: "Couldn't reach a relay at that address.",
   relayNotARelay: "That address answers, but it isn't a Tabwire relay.",
   changeRelay: "Use a different relay",
@@ -70,7 +76,10 @@ export const defaultStrings: Strings = {
   reload: "Reload page",
   statusConnected: "Connected to your relay",
   statusUnreachable: "Can't reach your relay right now.",
+  catalogTooLarge: "This app offers more to AI than your relay can keep. Tell the app's developer; your relay is fine.",
   retry: "Try again",
+  statusDisconnected: "Disconnected. AI agents can't use this app until you connect again.",
+  reconnect: "Connect",
   statusInUse: "Your AI is using this app in another tab or browser.",
   useHere: "Use here",
   connectorLabel: "Add this address to your AI app",

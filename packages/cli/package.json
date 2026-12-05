@@ -12,12 +12,22 @@
     "relay"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "scripts": {
-    "build": "node scripts/bundle-relay.mjs && tsc -p ."
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && node ../../scripts/sync-versions.mjs && node scripts/bundle-relay.mjs && tsc -p .",
+    "prepack": "npm run build"
   },
   "dependencies": {
-    "wrangler": "^4.171.0"
-  }
+    "wrangler": "4.171.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "cloudflare",
+    "workers",
+    "relay",
+    "ai",
+    "claude"
+  ]
 }

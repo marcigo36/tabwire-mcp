@@ -35,25 +35,28 @@ describe("tabwire-relay", () => {
   it("runs the bundled relay locally with a passphrase kept for next time", { timeout: 90_000 }, async () => {
     const port = 8794;
     const dev = run(["dev", "--port", String(port)]);
-    const base = `http://localhost:${port}`;
-    const deadline = Date.now() + 60_000;
-    while (!dev.output().includes("Press Ctrl+C") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
-    expect(dev.output()).toContain(`Relay address     ${base}`);
+    try {
+      const base = `http://localhost:${port}`;
+      const deadline = Date.now() + 60_000;
+      while (!dev.output().includes("Press Ctrl+C") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+      expect(dev.output()).toContain(`Relay address     ${base}`);
 
-    const { devPassphrase } = JSON.parse(readFileSync(join(home, "relays.json"), "utf8")) as { devPassphrase: string };
-    expect(dev.output()).toContain(devPassphrase);
-    expect(await (await fetch(`${base}/v1/info`)).json()).toMatchObject({ name: "tabwire-relay" });
+      const { devPassphrase } = JSON.parse(readFileSync(join(home, "relays.json"), "utf8")) as { devPassphrase: string };
+      expect(dev.output()).toContain(devPassphrase);
+      expect(await (await fetch(`${base}/v1/info`)).json()).toMatchObject({ name: "tabwire-relay" });
 
-    const enroll = (passphrase: string) =>
-      fetch(`${base}/enroll`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: base },
-        body: JSON.stringify({ app: "cli-app", origin: "http://localhost:5173", passphrase }),
-      });
-    expect((await enroll(devPassphrase)).status).toBe(200);
-    expect((await enroll("not-the-passphrase")).status).toBe(401);
-
-    dev.child.kill("SIGINT");
+      const enroll = (passphrase: string) =>
+        fetch(`${base}/enroll`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: base },
+          body: JSON.stringify({ app: "cli-app", origin: "http://localhost:5173", passphrase }),
+        });
+      expect((await enroll(devPassphrase)).status).toBe(200);
+      expect((await enroll("not-the-passphrase")).status).toBe(401);
+    } finally {
+      // Never leave a relay on the port for the next run, even when an assertion failed.
+      dev.child.kill("SIGINT");
+    }
     expect(await dev.exited).toBe(0);
   });
 });

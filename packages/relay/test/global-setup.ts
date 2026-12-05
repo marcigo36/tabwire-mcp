@@ -21,7 +21,7 @@ let stateDir: string | undefined;
 /** Runs the real relay under `wrangler dev` with fresh state for the relay tests. */
 export async function setup(project: TestProject) {
   const root = resolve(import.meta.dirname, "../../..");
-  execFileSync("npx", ["tsc", "-b", "packages/page"], { cwd: root, stdio: "inherit" });
+  execFileSync("npx", ["tsc", "-b", "packages/page"], { cwd: root, stdio: "inherit", shell: process.platform === "win32" });
 
   stateDir = mkdtempSync(join(tmpdir(), "tabwire-relay-test-"));
   relay = await startRelay(PORT, TEST_PASSPHRASE, stateDir);

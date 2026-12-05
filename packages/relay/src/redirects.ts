@@ -31,9 +31,10 @@ const KNOWN_CLIENTS: { name: string; kind: "hosted" | "local"; matches: (uri: st
     matches: (u) => u === "https://chatgpt.com/connector_platform_oauth_redirect" || /^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,128}$/.test(u),
   },
   {
-    // vscode.dev hands the result to the VS Code on this computer.
+    // vscode.dev only forwards the result to the VS Code on this computer (vscode://, or a loopback
+    // address), and refuses https targets (checked Dec 5): access goes to a local program.
     name: "VS Code",
-    kind: "hosted",
+    kind: "local",
     matches: (u) => u === "https://vscode.dev/redirect" || u === "https://insiders.vscode.dev/redirect",
   },
   {
@@ -47,7 +48,8 @@ const KNOWN_CLIENTS: { name: string; kind: "hosted" | "local"; matches: (uri: st
 export function redirectTarget(uri: string, extra: string | undefined): RedirectTarget | undefined {
   for (const client of KNOWN_CLIENTS) if (client.matches(uri)) return { name: client.name, kind: client.kind };
 
-  const owner = (extra ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  // Entries that aren't addresses are ignored rather than allowed to break the consent page.
+  const owner = (extra ?? "").split(",").map((s) => s.trim()).filter((s) => URL.canParse(s));
   if (owner.includes(uri)) return { name: hostOf(uri), kind: "owner" };
 
   try {
@@ -74,6 +76,7 @@ export function hostOf(uri: string): string {
  * custom schemes (cursor:) are allowed by scheme.
  */
 export function formActionSource(redirectUri: string): string {
+  if (!URL.canParse(redirectUri)) return "'none'";
   const u = new URL(redirectUri);
   if (u.protocol === "https:") return "https:";
   if (u.protocol === "http:") return u.hostname.startsWith("[") ? "http:" : u.origin;

@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { UserError } from "./ui.js";
 import { join } from "node:path";
 
 /** Where the CLI remembers relays it deployed and the local dev passphrase. */
@@ -20,10 +21,19 @@ interface Stored {
 }
 
 function read(): Stored {
+  const file = join(CONFIG_DIR, "relays.json");
+  let text: string;
   try {
-    return JSON.parse(readFileSync(join(CONFIG_DIR, "relays.json"), "utf8")) as Stored;
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  try {
+    return JSON.parse(text) as Stored;
   } catch {
-    return {};
+    // Never overwrite it: it holds the dev passphrase and the list of deployed relays.
+    throw new UserError(`${file} isn't valid JSON.`, "Fix it, or delete it to start over. It holds the dev passphrase and the list of deployed relays.");
   }
 }
 

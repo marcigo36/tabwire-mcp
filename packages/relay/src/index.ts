@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, isValidAppId, type RelayInfo } from "@tabwire/page/protocol";
 import { handleEnroll } from "./enroll";
-import { RELAY_VERSION, hubFor, ownerOf, type Env } from "./env";
+import { RELAY_VERSION, hubFor, ownerOf, withOAuthKv, type Env } from "./env";
 import { escapeHtml, htmlPage } from "./html";
 import { handleAuthorize, tenantFor } from "./oauth";
 
@@ -12,7 +12,8 @@ const PROTECTED_RESOURCE_WELL_KNOWN = /^\/\.well-known\/oauth-protected-resource
 const AUTH_SERVER_WELL_KNOWN = /^\/\.well-known\/oauth-authorization-server\/s\/([^/]+)$/;
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, rawEnv: Env, ctx: ExecutionContext): Promise<Response> {
+    const env = withOAuthKv(rawEnv);
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -34,8 +35,14 @@ export default {
       const tenant = tenantFor(url.origin, app);
       if (rest === "/mcp" || rest.startsWith("/mcp/")) return tenant.resourceServer.fetch(request, env, ctx);
       if (rest === "/authorize") return handleAuthorize(request, env, app, tenant);
-      if (rest === "/register" && request.method === "POST" && !(await ownerOf(env).allowRegistration())) return registrationsUsedUp();
-      // Token, revocation and registration endpoints.
+      if (rest === "/register" && request.method === "POST") {
+        // Read first: the library would store up to 1 MiB per client for 90 days, filling KV's free 1 GB.
+        const body = await readUpTo(request, MAX_REGISTRATION_BYTES);
+        if (body === undefined) return registrationTooLarge();
+        if (!(await ownerOf(env).allowRegistration())) return registrationsUsedUp();
+        return tenant.authServer.fetch(new Request(request, { body }), env, ctx);
+      }
+      // The token endpoint (codes, refreshes, revocations) and discovery.
       return tenant.authServer.fetch(request, env, ctx);
     }
 
@@ -43,11 +50,47 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-/** RFC 7591 error for a registration refused by the daily cap. */
+/** A client registration is a few hundred bytes; real ones stay far below this. */
+const MAX_REGISTRATION_BYTES = 16 * 1024;
+
+/** The request body, or undefined when it's longer than `max` bytes. */
+async function readUpTo(request: Request, max: number): Promise<Uint8Array | undefined> {
+  if (Number(request.headers.get("Content-Length") ?? 0) > max) return undefined;
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return body;
+}
+
+function registrationTooLarge(): Response {
+  return Response.json(
+    { error: "invalid_client_metadata", error_description: `Client metadata must be under ${MAX_REGISTRATION_BYTES / 1024} KB.` },
+    { status: 413, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } },
+  );
+}
+
+/** RFC 7591 error for a registration refused by the daily cap. Browser-based clients can read it (CORS). */
 function registrationsUsedUp(): Response {
   return Response.json(
     { error: "invalid_client_metadata", error_description: "This relay has registered as many new AI clients as it allows today. Try again tomorrow." },
-    { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "3600" } },
+    { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "3600", "Access-Control-Allow-Origin": "*" } },
   );
 }
 

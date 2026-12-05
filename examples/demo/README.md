@@ -1,6 +1,6 @@
 # Tabwire demo
 
-A small party-sheet app: characters in `localStorage`, exposed to AI agents with [`@tabwire/collections`](../../packages/collections) and one custom `level_up` tool. Read [`src/main.ts`](src/main.ts) for a complete integration in about 50 lines.
+A small party-sheet app: characters in `localStorage`, exposed to AI agents through four tools the app writes itself: `list_characters`, `get_character`, `update_character` and `level_up`. Read [`src/main.ts`](src/main.ts) for a complete integration.
 
 ```sh
 # from the repository root

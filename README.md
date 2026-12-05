@@ -56,28 +56,13 @@ connectButton.onclick = () => tabwire.openConnectDialog();
 
 That's the whole integration. Your users press **Connect** once, and their AI can call `add_recipe` from then on. The library has no runtime dependencies, and a React hook is included.
 
-### Already have data? Expose it in one call
+### Your tools, your code
 
-[`@tabwire/collections`](packages/collections) generates list, get, create, update and delete tools from the functions your app already has, plus an `undo_last_change` that covers them all.
+Tabwire generates no tools. You decide what the AI can do, name each tool, describe its arguments with a JSON Schema, and run it through the same code your UI uses. The relay checks arguments against the schema before a call reaches your page. Your validation errors go back to the AI as messages it can act on, and AI changes land in your app's own undo history, if it has one.
 
-```ts
-import { exposeCollection } from "@tabwire/collections";
+### Already have an MCP server?
 
-exposeCollection(tabwire, {
-  name: "recipe",
-  schema: recipeSchema, // JSON Schema of one recipe
-  list: () => recipes.all().map(({ id, title }) => ({ id, title })),
-  get: (id) => recipes.get(id),
-  apply: (id, next) => {
-    const errors = recipes.validate(next); // your own rules, beyond the schema
-    if (errors.length) return { ok: false, errors };
-    recipes.save(id, next); // your own save path
-    return { ok: true };
-  },
-});
-```
-
-The AI updates items with small JSON patches and a version check, so it never overwrites a change the user made in the meantime.
+Expose it as is: `await exposeMcpServer(tabwire, server)` from `@tabwire/page/mcp` serves an MCP server written with the official SDK, with its tools, resources and prompts. The same server keeps working over stdio or HTTP.
 
 ## How it works
 
@@ -97,7 +82,7 @@ The AI updates items with small JSON patches and a version check, so it never ov
 
 This is what your users do, once. Put it in your docs.
 
-**1. Deploy a relay.** On a computer with Node.js 20 or newer:
+**1. Deploy a relay.** On a computer with Node.js 22.12 or newer:
 
 ```sh
 npx tabwire-relay deploy
@@ -176,7 +161,6 @@ In practice: ask your AI, switch to the app, and the call lands. On a computer, 
 | Package | What it's for |
 | --- | --- |
 | [`@tabwire/page`](packages/page) | For your app: registers tools, connects to the relay, shows the connect dialog. No dependencies. |
-| [`@tabwire/collections`](packages/collections) | For your app: CRUD tools and undo from your own data functions. |
 | [`tabwire-relay`](packages/cli) | For your users: deploys and manages their relay. Also runs one locally. |
 | [`packages/relay`](packages/relay) | The relay itself, a Cloudflare Worker. It ships inside `tabwire-relay`. |
 | [`examples/demo`](examples/demo) | A small party-sheet app, used for testing and as a working example. |
@@ -186,7 +170,7 @@ In practice: ask your AI, switch to the app, and the call lands. On a computer, 
 ```sh
 npm install
 cp packages/relay/.dev.vars.example packages/relay/.dev.vars   # local passphrase for dev:relay
-npm run build        # page, collections, and the CLI with the relay bundled in
+npm run build        # the page library, and the CLI with the relay bundled in
 npm test             # unit and integration tests, including the relay under a real wrangler dev
 npm run test:e2e     # the demo in real Chrome and WebKit, connected through the dialog, driven by an MCP client
 npm run dev:relay    # the relay from source on http://localhost:8787, with live reload

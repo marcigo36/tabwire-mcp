@@ -24,7 +24,7 @@ The Cloudflare Worker between AI agents and your app tabs. You don't install thi
 | | |
 | --- | --- |
 | `OWNER_PASSPHRASE` | Secret. The one key to the relay. Every browser connection and AI sign-in is bound to it. |
-| `TAB_WAIT_SECONDS` | How long a call waits for the app's tab. Default 90, at most 240. |
+| `TAB_WAIT_SECONDS` | How long a call waits for the app's tab. Default 90, at most 240. Set it as a secret (`npx wrangler secret put TAB_WAIT_SECONDS --name tabwire-relay`): a plain variable is removed by the next `npx tabwire-relay deploy`. |
 | `ALLOWED_REDIRECT_URIS` | Extra sign-in addresses, comma-separated, for MCP clients the relay doesn't know (see [`src/redirects.ts`](src/redirects.ts)). Set it as a secret, so deploys keep it: `npx wrangler secret put ALLOWED_REDIRECT_URIS --name tabwire-relay`. |
 
 ## Running from source

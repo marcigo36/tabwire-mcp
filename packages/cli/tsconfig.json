@@ -4,6 +4,8 @@
     "composite": false,
     "declaration": false,
     "declarationMap": false,
+    // The published package has no src/, so source maps would point at nothing.
+    "sourceMap": false,
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "rootDir": "src",

@@ -1,7 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import type { ToolSpec } from "@tabwire/page/protocol";
 import { afterEach, describe, expect, inject, it } from "vitest";
-import { authorize, connectPage, enroll, openConsent, registerClient, type FakePage } from "./helpers";
+import { authorize, connectPage, enroll, openConsent, registerClient, type CallMemory, type FakePage } from "./helpers";
 
 const base = inject("relayUrl");
 const passphrase = inject("passphrase");
@@ -113,6 +113,34 @@ describe("authorizing an AI client", () => {
     expect(res.status).toBe(403);
   });
 
+  it("sends a denial back to the client, with no passphrase needed", async () => {
+    const { authUrl } = await openConsent(base, "deny-app");
+    const res = await fetch(authUrl, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ decision: "deny" }).toString(),
+    });
+    expect(res.status).toBe(302);
+    const location = new URL(res.headers.get("Location")!);
+    expect(location.origin + location.pathname).toBe("http://127.0.0.1:33418/callback");
+    expect(location.searchParams.get("error")).toBe("access_denied");
+  });
+
+  it("doesn't redirect a malformed request to an address it wouldn't sign in to", async () => {
+    const clientId = await registerClient(base, "redirect-app", "https://phish.example/landing");
+    const url = new URL(`${base}/s/redirect-app/authorize`);
+    url.search = new URLSearchParams({ response_type: "bogus", client_id: clientId, redirect_uri: "https://phish.example/landing", state: "s" }).toString();
+    const res = await fetch(url, { redirect: "manual" });
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Location")).toBeNull();
+  });
+
+  it("warns on the consent page that a link from someone else could connect their account", async () => {
+    const { html } = await openConsent(base, "warn-app", "https://claude.ai/api/mcp/auth_callback");
+    expect(html).toContain("A link from someone else could connect their account instead.");
+  });
+
   it("signs in Cursor through its app address, but no other app scheme", async () => {
     expect(await authorize(base, "auth-app", passphrase, "cursor://anysphere.cursor-mcp/oauth/callback")).toBeTruthy();
     await expect(openConsent(base, "auth-app", "evil-app://callback")).rejects.toThrow(/authorize page: 403/);
@@ -136,8 +164,8 @@ describe("tool calls end to end", () => {
     const page = connectPage(base, app, body.token!, {
       tools: TOOLS,
       onCall: (call) => ({
-        content: [{ type: "text", text: `echo: ${String(call.arguments.message)}` }],
-        structuredContent: { message: call.arguments.message as string, client: call.client.name },
+        content: [{ type: "text", text: `echo: ${String((call.params.arguments as { message: string }).message)}` }],
+        structuredContent: { message: (call.params.arguments as { message: string }).message, client: call.client.name },
       }),
     });
     pages.push(page);
@@ -152,6 +180,8 @@ describe("tool calls end to end", () => {
 
     const result = await client.callTool({ name: "echo", arguments: { message: "hi" } });
     expect(result.isError).toBeFalsy();
+    // Offered, acknowledged, then run: once.
+    expect(page.runs).toEqual([page.calls[0]!.id]);
     expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
     expect(result.structuredContent).toEqual({ message: "hi", client: "Integration test" });
 
@@ -177,7 +207,7 @@ describe("tool calls end to end", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(9_000);
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("Demo App isn't open, or the browser paused it");
-    expect(JSON.stringify(result.content)).toContain("Waited 10 s");
+    expect(JSON.stringify(result.content)).toContain("Waited 10 s for it; the call didn't run");
     await client.close();
   });
 
@@ -283,10 +313,348 @@ describe("surviving sockets that mobile browsers drop silently", () => {
     const started = Date.now();
     const pending = client.callTool({ name: "echo", arguments: { message: "?" } });
     // The tab wakes up after the relay gave up on its old socket, and reconnects.
-    setTimeout(() => pages.push(connectPage(base, app, body.token!, { tools: TOOLS, onCall: reply("back"), tabId: "ipad" })), 5_000);
+    let back: FakePage | undefined;
+    setTimeout(() => pages.push((back = connectPage(base, app, body.token!, { tools: TOOLS, onCall: reply("back"), tabId: "ipad" }))), 5_000);
     expect((await pending).content).toEqual([{ type: "text", text: "back" }]);
     expect(Date.now() - started).toBeGreaterThanOrEqual(4_000);
     expect(await zombie.closed).toBe(4408);
+    // Offered again under a fresh id (before `run`, an id is offered to one socket only), and runs once.
+    expect(back!.calls[0]!.id).not.toBe(zombie.calls[0]!.id);
+    expect(back!.runs).toEqual([back!.calls[0]!.id]);
+    expect(zombie.runs).toEqual([]);
+    await client.close();
+  });
+});
+
+describe("each call runs at most once", () => {
+  const hang = () => new Promise<never>(() => {});
+
+  it("gets the result from the run when the same page comes back after its socket dropped", async () => {
+    const app = "rejoin-app";
+    const { body } = await enroll(base, app, passphrase);
+    const memory: CallMemory = new Map();
+    const first = connectPage(base, app, body.token!, {
+      tools: TOOLS,
+      tabId: "tab-1",
+      memory,
+      onCall: async (_call, page) => {
+        page.close(); // the socket dies mid-call; the tool still finishes
+        await new Promise((r) => setTimeout(r, 300));
+        return { content: [{ type: "text", text: "done once" }] };
+      },
+    });
+    await first.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const pending = client.callTool({ name: "echo", arguments: { message: "?" } });
+    await first.closed;
+    await new Promise((r) => setTimeout(r, 1_000));
+    const back = connectPage(base, app, body.token!, { tools: TOOLS, tabId: "tab-1", memory });
+    pages.push(back);
+    expect((await pending).content).toEqual([{ type: "text", text: "done once" }]);
+    expect(first.runs).toHaveLength(1);
+    expect(back.runs).toEqual([]);
+    await client.close();
+  });
+
+  it("doesn't run a call again after a reload, and says it may or may not have taken effect", async () => {
+    const app = "reload-app";
+    const { body } = await enroll(base, app, passphrase);
+    const before = connectPage(base, app, body.token!, {
+      tools: TOOLS,
+      tabId: "tab-1",
+      onCall: (_call, page) => {
+        page.close(); // reloaded mid-call: what it did is unknown
+        return hang();
+      },
+    });
+    await before.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const pending = client.callTool({ name: "echo", arguments: { message: "?" } });
+    await before.closed;
+    const after = connectPage(base, app, body.token!, { tools: TOOLS, tabId: "tab-1" }); // fresh memory
+    pages.push(after);
+    const result = await pending;
+    expect(JSON.stringify(result.content)).toContain("may or may not have taken effect");
+    expect(after.calls).toHaveLength(1); // asked what happened
+    expect(after.runs).toEqual([]); // and never told to run it
+    await client.close();
+  });
+
+  it("waits for a long call that's still running when its tab comes back, without dropping the tab again", async () => {
+    const app = "long-call-app";
+    const { body } = await enroll(base, app, passphrase);
+    const memory: CallMemory = new Map();
+    const tools = [...TOOLS, { name: "slow_save", description: "Saves slowly", inputSchema: { type: "object" }, timeoutMs: 15_000 }];
+    const first = connectPage(base, app, body.token!, {
+      tools,
+      tabId: "tab-1",
+      memory,
+      onCall: async (_call, page) => {
+        page.close(); // the socket drops while a slow save runs
+        await new Promise((r) => setTimeout(r, 7_000));
+        return { content: [{ type: "text", text: "saved" }] };
+      },
+    });
+    await first.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const pending = client.callTool({ name: "slow_save", arguments: {} });
+    await first.closed;
+    const back = connectPage(base, app, body.token!, { tools, tabId: "tab-1", memory });
+    pages.push(back);
+    let backClosed = false;
+    void back.closed.then(() => (backClosed = true));
+    expect((await pending).content).toEqual([{ type: "text", text: "saved" }]);
+    expect(backClosed).toBe(false); // asked, answered "running", and left alone
+    expect(back.calls).toHaveLength(1);
+    await client.close();
+  });
+
+  it("says a tool ran but returned a malformed result, instead of blaming the arguments", async () => {
+    const app = "malformed-app";
+    const { body } = await enroll(base, app, passphrase);
+    const page = connectPage(base, app, body.token!, { tools: TOOLS, onCall: () => ({ content: [{ type: "text", text: 5 }] }) });
+    pages.push(page);
+    await page.welcome;
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const result = await client.callTool({ name: "echo", arguments: { message: "?" } });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("The tool ran, but the page returned a malformed result");
+    await client.close();
+  });
+
+  it("doesn't run it again when the reloaded page is slow, drops, and is asked a second time", async () => {
+    const app = "slow-reload-app";
+    const { body } = await enroll(base, app, passphrase);
+    const before = connectPage(base, app, body.token!, {
+      tools: TOOLS,
+      tabId: "tab-1",
+      onCall: (_call, page) => {
+        page.close(); // reloaded mid-call
+        return hang();
+      },
+    });
+    await before.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const pending = client.callTool({ name: "echo", arguments: { message: "?" } });
+    await before.closed;
+    // The new page load is busy starting up: its answer comes after the relay gave up on that socket.
+    const memory: CallMemory = new Map();
+    const slow = connectPage(base, app, body.token!, { tools: TOOLS, tabId: "tab-1", memory, ackDelayMs: 5_000 });
+    expect(await slow.closed).toBe(4408);
+    await new Promise((r) => setTimeout(r, 1_500)); // its late answer lands in its memory
+    const again = connectPage(base, app, body.token!, { tools: TOOLS, tabId: "tab-1", memory });
+    pages.push(again);
+    const result = await pending;
+    expect(JSON.stringify(result.content)).toContain("may or may not have taken effect");
+    expect(again.runs).toEqual([]);
+    expect(slow.runs).toEqual([]);
+    await client.close();
+  });
+
+  it("gives an offer that hasn't started to the tab that takes over", async () => {
+    const app = "release-app";
+    const { body } = await enroll(base, app, passphrase);
+    const old = connectPage(base, app, body.token!, { tools: TOOLS, onCall: reply("old tab"), ackDelayMs: 1_500 });
+    await old.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const pending = client.callTool({ name: "echo", arguments: { message: "?" } });
+    await new Promise((r) => setTimeout(r, 400));
+    const used = connectPage(base, app, body.token!, { tools: TOOLS, onCall: reply("tab in use"), takeOver: true });
+    pages.push(used);
+    expect((await pending).content).toEqual([{ type: "text", text: "tab in use" }]);
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(old.runs).toEqual([]);
+    expect(old.cancels).toHaveLength(1);
+    await client.close();
+  });
+
+  it("doesn't run a call whose tool changed while it waited for the tab", async () => {
+    const app = "changed-tool-app";
+    const { body } = await enroll(base, app, passphrase);
+    const v1 = connectPage(base, app, body.token!, { tools: TOOLS });
+    await v1.welcome;
+    v1.close();
+    await v1.closed;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const pending = client.callTool({ name: "echo", arguments: { message: "for v1" } });
+    await new Promise((r) => setTimeout(r, 500));
+    const changed = TOOLS.map((t) => (t.name === "echo" ? { ...t, inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } } : t));
+    const v2 = connectPage(base, app, body.token!, { tools: changed });
+    pages.push(v2);
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("changed while the call waited");
+    expect(v2.runs).toEqual([]);
+    await client.close();
+  });
+
+  it("starts over when the page refuses a run that came too late", async () => {
+    const app = "late-run-app";
+    const { body } = await enroll(base, app, passphrase);
+    const page = connectPage(base, app, body.token!, { tools: TOOLS, refuseFirstRun: true, onCall: reply("second try") });
+    pages.push(page);
+    await page.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    expect((await client.callTool({ name: "echo", arguments: { message: "?" } })).content).toEqual([{ type: "text", text: "second try" }]);
+    expect(page.calls).toHaveLength(2);
+    expect(page.calls[1]!.id).not.toBe(page.calls[0]!.id);
+    expect(page.runs).toEqual([page.calls[1]!.id]);
+    await client.close();
+  });
+
+  it("says a call that ran out of time may or may not have taken effect, and cancels it in the page", async () => {
+    const app = "slow-app";
+    const { body } = await enroll(base, app, passphrase);
+    const page = connectPage(base, app, body.token!, { tools: TOOLS, onCall: hang });
+    pages.push(page);
+    await page.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const started = Date.now();
+    const result = await client.callTool({ name: "secret_page_only", arguments: {} }, { timeout: 30_000 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(6_000); // the 5 s timeout, then at least the run window
+    expect(JSON.stringify(result.content)).toContain("didn't finish within 5 s. It may or may not have taken effect");
+    expect(page.cancels).toEqual([page.calls[0]!.id]);
+    await client.close();
+  });
+
+  it("never starts a call the AI client gave up on", async () => {
+    const app = "gave-up-app";
+    const { body } = await enroll(base, app, passphrase);
+    const asleep = connectPage(base, app, body.token!, { tools: TOOLS, tabId: "ipad", silent: true });
+    await asleep.welcome;
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const abort = new AbortController();
+    const pending = client.callTool({ name: "echo", arguments: { message: "?" } }, { signal: abort.signal }).catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 1_000));
+    abort.abort();
+    expect(await pending).toBeInstanceOf(Error);
+    // The tab wakes up well within the 10 s the call would have waited, on a new socket.
+    asleep.close();
+    await asleep.closed;
+    const back = connectPage(base, app, body.token!, { tools: TOOLS, tabId: "ipad" });
+    pages.push(back);
+    await back.welcome;
+    await new Promise((r) => setTimeout(r, 2_000));
+    expect(back.calls).toEqual([]);
+    await client.close();
+  });
+});
+
+describe("malformed entries and 2026-era clients", () => {
+  it("drops a malformed tool alone, instead of every tool failing at the AI client", async () => {
+    const app = "malformed-tool-app";
+    const { body } = await enroll(base, app, passphrase);
+    const broken = { name: "broken", description: "Bad icons", inputSchema: { type: "object" }, icons: ["/icon.png"] } as unknown as ToolSpec;
+    const page = connectPage(base, app, body.token!, { tools: [...TOOLS, broken] });
+    pages.push(page);
+    await page.welcome;
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["echo", "secret_page_only"]);
+    await client.close();
+  });
+
+  it("serves a 2026-era AI client end to end", async () => {
+    const app = "modern-client-app";
+    const { body } = await enroll(base, app, passphrase);
+    const page = connectPage(base, app, body.token!, {
+      tools: TOOLS,
+      catalog: { resources: [{ uri: "note://1", name: "Note 1" }] },
+      answer: (call) =>
+        call.method === "resources/read" ? { result: { contents: [{ uri: "note://1", text: "hi" }] } } : { result: { content: [{ type: "text", text: "modern" }] } },
+    });
+    pages.push(page);
+    await page.welcome;
+    const client = new Client({ name: "relay-test", version: "0.0.0" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+    const token = await authorize(base, app, passphrase);
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/s/${app}/mcp`), { authProvider: { token: async () => token } }));
+    expect(client.getProtocolEra()).toBe("modern");
+    expect((await client.callTool({ name: "echo", arguments: { message: "?" } })).content).toEqual([{ type: "text", text: "modern" }]);
+    expect((await client.readResource({ uri: "note://1" })).contents).toEqual([{ uri: "note://1", text: "hi" }]);
+    await client.close();
+  });
+});
+
+describe("limits", () => {
+  it("refuses a catalog too large to store, with a reason the page can show", async () => {
+    const app = "huge-app";
+    const { body } = await enroll(base, app, passphrase);
+    const resources = Array.from({ length: 450 }, (_, i) => ({ uri: `note://${i}`, name: `Note ${i}`, description: "x".repeat(3_000) }));
+    const page = connectPage(base, app, body.token!, { tools: TOOLS, catalog: { resources } });
+    expect(await page.welcome).toMatchObject({ ok: false, reason: "too-large" });
+  });
+
+  it("refuses client registrations larger than 16 KB before counting them", async () => {
+    const res = await fetch(`${base}/s/big-app/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ redirect_uris: ["http://127.0.0.1:33418/callback"], client_name: "x".repeat(20_000) }),
+    });
+    expect(res.status).toBe(413);
+  });
+});
+
+describe("resources and prompts", () => {
+  const catalog = {
+    resources: [{ uri: "note://1", name: "Note 1", mimeType: "text/plain" }],
+    resourceTemplates: [{ uriTemplate: "note://{id}", name: "note" }],
+    prompts: [{ name: "greet", description: "Greet someone" }],
+  };
+
+  it("forwards reads to the tab, and lists them from the cache while it's closed", async () => {
+    const app = "reads-app";
+    const { body } = await enroll(base, app, passphrase);
+    const page = connectPage(base, app, body.token!, {
+      tools: TOOLS,
+      catalog,
+      answer: (call) => {
+        if (call.method === "resources/read") {
+          return call.params.uri === "note://1"
+            ? { result: { contents: [{ uri: "note://1", mimeType: "text/plain", text: "Ayla's backstory" }] } }
+            : { error: { code: -32002, message: `Resource ${String(call.params.uri)} not found` } };
+        }
+        return { result: { messages: [{ role: "user", content: { type: "text", text: "Hello!" } }] } };
+      },
+    });
+    expect((await page.welcome).ok).toBe(true);
+
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    expect(client.getServerCapabilities()).toMatchObject({ tools: {}, resources: {}, prompts: {} });
+    expect(client.getServerCapabilities()).not.toHaveProperty("completions");
+    expect((await client.readResource({ uri: "note://1" })).contents).toEqual([{ uri: "note://1", mimeType: "text/plain", text: "Ayla's backstory" }]);
+    // The page's error reaches the AI client with its message; the SDK sends "not found" as -32602, as the 2026-07-28 spec requires.
+    await expect(client.readResource({ uri: "note://2" })).rejects.toMatchObject({ code: -32602, message: expect.stringContaining("note://2 not found") });
+    expect((await client.getPrompt({ name: "greet" })).messages).toEqual([{ role: "user", content: { type: "text", text: "Hello!" } }]);
+    expect(page.calls.map((c) => c.method)).toEqual(["resources/read", "resources/read", "prompts/get"]);
+
+    page.close();
+    await page.closed;
+    expect((await client.listResources()).resources).toEqual(catalog.resources);
+    expect((await client.listResourceTemplates()).resourceTemplates).toEqual(catalog.resourceTemplates);
+    expect((await client.listPrompts()).prompts).toEqual(catalog.prompts);
+    await client.close();
+  });
+
+  it("always declares resources and prompts, with empty lists for a tools-only page", async () => {
+    const app = "tools-only-app";
+    const { body } = await enroll(base, app, passphrase);
+    const page = connectPage(base, app, body.token!, { tools: TOOLS });
+    pages.push(page);
+    await page.welcome;
+    const client = await mcpClient(app, await authorize(base, app, passphrase));
+    const capabilities = client.getServerCapabilities();
+    expect(capabilities).toMatchObject({ tools: {}, resources: {}, prompts: {} });
+    expect(capabilities).not.toHaveProperty("completions");
+    expect((await client.listResources()).resources).toEqual([]);
+    expect((await client.listPrompts()).prompts).toEqual([]);
     await client.close();
   });
 });
