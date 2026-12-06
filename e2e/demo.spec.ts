@@ -19,8 +19,8 @@ async function connectThroughDialog(page: Page) {
   await popup.getByLabel("Owner passphrase").fill(devPassphrase());
   await popup.getByRole("button", { name: "Connect", exact: true }).click();
 
-  await expect(dialog.getByText("● Connected to your relay")).toBeVisible();
-  await expect(dialog.getByRole("status")).toHaveText("Connected to your relay"); // announced to screen readers
+  await expect(dialog.getByRole("heading", { name: "Connected" })).toBeVisible();
+  await expect(dialog.getByRole("status")).toHaveText("Connected"); // announced to screen readers
   await expect(dialog.getByText(`${RELAY}/s/${APP}/mcp`)).toBeVisible();
   return dialog;
 }

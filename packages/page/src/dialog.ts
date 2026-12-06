@@ -1,31 +1,69 @@
 import { LOOPBACK_HOSTS } from "./protocol.js";
-import { fill } from "./strings.js";
 import type { Tabwire, TabwireState } from "./tabwire.js";
 
 const CSS = `
   :host { all: initial; }
-  dialog { border: none; border-radius: 14px; padding: 0; width: min(420px, calc(100vw - 32px)); color: var(--fg); background: var(--bg);
-    box-shadow: 0 20px 60px rgba(0,0,0,.3); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --accent: #2b59c3; --warn: #a15c00; --bad: #b3261e; --ok: #1e7d32; }
-  @media (prefers-color-scheme: dark) { dialog { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #1c1c1e; --card: #2c2c2e; --accent: #7ea2ff; --warn: #ffb35c; --bad: #ff8a80; --ok: #7bd389; } }
-  dialog::backdrop { background: rgba(0,0,0,.35); }
-  .body { padding: 20px; }
-  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-  h2 { font-size: 18px; margin: 0; }
-  p { margin: 0 0 12px; }
-  .muted { color: var(--muted); font-size: 13px; }
-  .warn { color: var(--warn); } .bad { color: var(--bad); } .ok { color: var(--ok); font-weight: 600; }
-  input { width: 100%; box-sizing: border-box; font: inherit; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--muted); background: var(--bg); color: var(--fg); margin-bottom: 10px; }
-  code, pre { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .copy-row { display: flex; gap: 8px; align-items: stretch; background: var(--card); border-radius: 8px; padding: 8px 8px 8px 12px; margin-bottom: 10px; }
-  .copy-row code { flex: 1; word-break: break-all; align-self: center; }
-  pre { background: var(--card); border-radius: 8px; padding: 10px 12px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0 0 12px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-  button { font: inherit; font-weight: 600; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--muted); background: transparent; color: var(--fg); cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.link { border: none; padding: 0; font-weight: 400; color: var(--accent); text-decoration: underline; }
-  button.icon { border: none; padding: 4px 8px; font-size: 18px; line-height: 1; }
+  dialog {
+    --accent: var(--tabwire-accent, #4A55D4);
+    --r: var(--tabwire-radius, 12px); /* controls; the rest scale from it */
+    --fg: #17191F; --muted: #5E6472; --bg: #FFFFFF; --well: #F2F3F6; --line: #ECEDF1; --raised: #FFFFFF;
+    --primary-bg: var(--accent); --primary-fg: #FFFFFF; --slot-off: #C4C8D2; --halo: color-mix(in srgb, var(--accent) 10%, var(--bg));
+    --warn: #A15C00; --bad: #B3261E;
+    color-scheme: light dark; border: none; border-radius: calc(var(--r) * 5 / 3); padding: 0; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto;
+    color: var(--fg); background: var(--bg);
+    box-shadow: 0 24px 64px rgba(23,25,31,.18), 0 2px 6px rgba(23,25,31,.08);
+    font: 15px/1.5 var(--tabwire-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif); -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-color-scheme: dark) {
+    dialog {
+      --accent: var(--tabwire-accent, #8F98FF);
+      --fg: #F4F5F8; --muted: #9BA1AE; --bg: #17191F; --well: #22252D; --line: rgba(255,255,255,.07); --raised: #2E323C;
+      --primary-bg: #F4F5F8; --primary-fg: #17191F; --slot-off: #3A3E4A; --halo: color-mix(in srgb, var(--accent) 14%, var(--bg));
+      --warn: #FFB35C; --bad: #FF8A80;
+      outline: 1px solid rgba(255,255,255,.06); box-shadow: 0 32px 80px rgba(0,0,0,.5);
+    }
+  }
+  dialog::backdrop { background: rgba(23,25,31,.32); }
+  .body { padding: 24px 28px 28px; display: flex; flex-direction: column; gap: 20px; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  .mark { width: 44px; height: 44px; border-radius: calc(var(--r) * 7 / 6); background: var(--well); display: grid; place-items: center; }
+  .mark path { stroke: var(--fg); }
+  .mark rect { fill: var(--slot-off); }
+  .mark[data-state="on"] { background: var(--halo); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 8%, transparent); }
+  .mark[data-state="on"] rect { fill: var(--accent); animation: plug .5s cubic-bezier(.2,.8,.2,1) both; }
+  .mark[data-state="on"] rect + rect { animation-delay: .08s; }
+  .mark[data-state="warn"] rect { fill: var(--warn); }
+  .mark[data-state="busy"] rect { animation: wait 1.6s ease-in-out infinite; }
+  @keyframes plug { from { fill: var(--slot-off); transform: translateY(3px); } to { transform: none; } }
+  @keyframes wait { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .mark rect { animation: none !important; } }
+  .heading { display: flex; flex-direction: column; gap: 6px; }
+  h2 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 650; letter-spacing: -.02em; }
+  p { margin: 0; }
+  .lead { color: var(--muted); }
+  .small { color: var(--muted); font-size: 13px; line-height: 1.45; }
+  .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  form { display: flex; flex-direction: column; gap: 20px; }
+  label { font-size: 13px; font-weight: 600; }
+  input { height: 48px; box-sizing: border-box; padding: 0 14px; border-radius: var(--r); border: 1px solid transparent; background: var(--well); color: var(--fg); font: inherit; width: 100%; }
+  input::placeholder { color: var(--muted); opacity: .8; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  code { font: 13.5px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .well { display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 16px; border-radius: calc(var(--r) * 7 / 6); background: var(--well); }
+  .well code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  button { font: inherit; font-weight: 600; color: var(--fg); background: transparent; border: none; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { height: 46px; border: 1px solid transparent; border-radius: var(--r); background: var(--primary-bg); color: var(--primary-fg); }
+  button.primary:hover { filter: brightness(1.08); }
+  button.raised { height: 36px; padding: 0 14px; border-radius: calc(var(--r) * 5 / 6); background: var(--raised); box-shadow: 0 1px 2px rgba(23,25,31,.12); font-size: 14px; flex: none; }
+  button.icon { width: 36px; height: 36px; border-radius: min(18px, calc(var(--r) * 1.5)); color: var(--muted); display: grid; place-items: center; padding: 0; }
+  button.icon:hover { background: var(--well); }
+  button.link { padding: 6px 0; font-weight: 400; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; flex: none; }
+  button.link:hover { color: var(--fg); }
   button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }
+  footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 28px; border-top: 1px solid var(--line); }
+  footer span { font-size: 13px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 `;
 
@@ -78,8 +116,61 @@ function workersDevName(relay: string | undefined): string | undefined {
   }
 }
 
+/** The Tabwire mark; its two slots show the connection's state. */
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** An icon built node by node: a page with a Trusted Types policy refuses innerHTML. */
+function icon(size: number, viewBox: string, shapes: [string, Record<string, string>][]): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [name, value] of Object.entries({ width: String(size), height: String(size), viewBox, "aria-hidden": "true" })) svg.setAttribute(name, value);
+  for (const [tag, attrs] of shapes) {
+    const shape = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, value);
+    svg.append(shape);
+  }
+  return svg;
+}
+
+const slot = (x: string) => ["rect", { x, y: "28", width: "7", height: "14", rx: "3.5" }] as [string, Record<string, string>];
+const socketIcon = () =>
+  icon(28, "0 0 64 64", [
+    ["path", { d: "M8 24 Q8 18 14 18 H17 L19.5 12.5 Q20.5 10 23 10 H31 Q33.5 10 34.5 12.5 L37 18 H50 Q56 18 56 24 V48 Q56 54 50 54 H14 Q8 54 8 48 Z", fill: "none", "stroke-width": "5.5", "stroke-linejoin": "round" }],
+    slot("20.5"),
+    slot("36.5"),
+  ]);
+const closeIcon = () => icon(16, "0 0 16 16", [["path", { d: "M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round" }]]);
+
+type MarkState = "off" | "busy" | "on" | "warn";
+
+/** What one view shows: its title, the mark's state, its content, and what the footer offers. */
+interface View {
+  title: string;
+  mark: MarkState;
+  lead?: string;
+  body: Node[];
+  /** The footer's action next to the relay address: change it, or forget this browser. */
+  footer?: "change" | "forget";
+}
+
+/** An address as code that wraps after its slashes and dots, not mid-word. */
+function addressCode(text: string): HTMLElement {
+  const code = h("code");
+  // No lookbehind: Safari before 16.4 can't parse it, and the whole library would fail to load.
+  for (const part of text.replace(/[/.]/g, "$&\n").split("\n")) code.append(part, h("wbr"));
+  return code;
+}
+
+function hostOf(relay: string | undefined): string {
+  if (!relay) return "";
+  try {
+    return new URL(relay).host;
+  } catch {
+    return relay;
+  }
+}
+
 function copyButton(tw: Tabwire, text: string, announce: (message: string) => void): HTMLButtonElement {
-  const button = h("button", { type: "button", textContent: tw.strings.copy });
+  const button = h("button", { type: "button", class: "raised", textContent: tw.strings.copy });
   button.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(text);
@@ -165,15 +256,19 @@ export class ConnectDialog {
     this.shown = shown;
 
     const focused = (this.root.activeElement as HTMLElement | null)?.dataset.focus;
-    const close = h("button", { type: "button", className: "icon", textContent: "×", title: s.close, ariaLabel: s.close });
+    const close = h("button", { type: "button", className: "icon", title: s.close, ariaLabel: s.close }, closeIcon());
     close.dataset.focus = "close";
     close.addEventListener("click", () => this.dialog.close());
-    const body = h("div", { class: "body" }, h("header", {}, h("h2", { id: "tabwire-title", textContent: s.dialogTitle }), close));
-    body.append(...this.view(state));
-    this.content.replaceChildren(body);
-    for (const control of body.querySelectorAll<HTMLElement>("button, input")) control.dataset.focus ??= control.textContent || control.id;
+    const v = this.view(state);
+    const mark = h("div", { class: "mark" }, socketIcon());
+    mark.dataset.state = v.mark;
+    const heading = h("div", { class: "heading" }, h("h2", { id: "tabwire-title", textContent: v.title }), v.lead !== undefined && h("p", { class: "lead", textContent: v.lead }));
+    const body = h("div", { class: "body" }, h("header", {}, mark, close), heading, ...v.body);
+    const footer = this.footer(v.footer, state);
+    this.content.replaceChildren(body, ...(footer ? [footer] : []));
+    for (const control of this.content.querySelectorAll<HTMLElement>("button, input")) control.dataset.focus ??= control.textContent || control.id;
 
-    const same = focused ? [...body.querySelectorAll<HTMLElement>("[data-focus]")].find((el) => el.dataset.focus === focused) : undefined;
+    const same = focused ? [...this.content.querySelectorAll<HTMLElement>("[data-focus]")].find((el) => el.dataset.focus === focused) : undefined;
     if (view !== this.shownView || !same) {
       if (view !== this.shownView) this.live.textContent = this.announcement(state);
       this.shownView = view;
@@ -207,67 +302,58 @@ export class ConnectDialog {
     }
   }
 
-  private view(state: TabwireState): Node[] {
+  /** The relay's address, with a way to change it (or, once connected, to forget this browser). */
+  private footer(kind: View["footer"], state: TabwireState): HTMLElement | null {
     const s = this.tw.strings;
-    if (state.status === "needs-relay" || this.editingRelay) return this.relayView();
+    if (!kind || !state.relay) return null;
+    let action: HTMLButtonElement | null = null;
+    if (kind === "forget") {
+      action = h("button", { type: "button", class: "link", textContent: s.forget });
+      action.addEventListener("click", () => {
+        if (confirm(s.forgetConfirm)) this.tw.forgetBrowser();
+      });
+    } else if (!this.tw.relayIsFixed) {
+      // An app with its own relay doesn't let the user pick another.
+      action = h("button", { type: "button", class: "link", textContent: s.changeRelay });
+      action.addEventListener("click", () => {
+        this.editingRelay = true;
+        this.render();
+      });
+    }
+    return h("footer", {}, h("span", { textContent: hostOf(state.relay), title: state.relay }), action);
+  }
 
-    // An app with its own relay doesn't let the user pick another.
-    const changeRelay = this.tw.relayIsFixed ? null : h("button", { type: "button", class: "link", textContent: s.changeRelay });
-    changeRelay?.addEventListener("click", () => {
-      this.editingRelay = true;
-      this.render();
-    });
-    const relayLine = (...before: (Node | string)[]) => {
-      const parts: (Node | string)[] = [...before];
-      if (before.length && changeRelay) parts.push(" · ");
-      if (changeRelay) parts.push(changeRelay);
-      return parts.length ? [h("p", { class: "muted" }, ...parts)] : [];
+  private view(state: TabwireState): View {
+    const s = this.tw.strings;
+    if (state.status === "needs-relay" || this.editingRelay) return { title: s.dialogTitle, mark: "off", lead: s.relayPrompt, body: this.relayView() };
+    const primary = (text: string, onClick: () => void) => {
+      const button = h("button", { type: "button", class: "primary", textContent: text });
+      button.addEventListener("click", onClick);
+      return button;
     };
 
     switch (state.status) {
       case "needs-enrollment":
       case "enrolling": {
-        const connect = h("button", { type: "button", class: "primary", textContent: s.enrollButton });
-        connect.addEventListener("click", () => this.tw.startEnrollment()); // must stay synchronous: popup
-        const notice =
-          state.notice === "popup-blocked" ? h("p", { class: "bad", textContent: s.enrollPopupBlocked, role: "alert" }) :
-          state.notice === "rejected" ? h("p", { class: "warn", textContent: s.enrollRejected, role: "alert" }) : null;
-        const nodes: Node[] = [h("p", { textContent: s.enrollPrompt })];
-        if (notice) nodes.push(notice);
-        if (state.status === "enrolling") nodes.push(h("p", { class: "muted", textContent: s.enrollWaiting }));
-        nodes.push(h("div", { class: "actions" }, connect), ...relayLine(h("code", { textContent: state.relay ?? "" })));
-        return nodes;
+        const body: Node[] = [];
+        if (state.notice === "popup-blocked") body.push(h("p", { class: "bad", textContent: s.enrollPopupBlocked, role: "alert" }));
+        if (state.notice === "rejected") body.push(h("p", { class: "warn", textContent: s.enrollRejected, role: "alert" }));
+        if (state.status === "enrolling") body.push(h("p", { class: "small", textContent: s.enrollWaiting }));
+        body.push(primary(s.enrollButton, () => this.tw.startEnrollment())); // must stay synchronous: popup
+        return { title: s.dialogTitle, mark: state.status === "enrolling" ? "busy" : "off", lead: s.enrollPrompt, body, footer: "change" };
       }
       case "connecting": {
-        const nodes: Node[] = [h("p", { class: "muted", textContent: s.statusConnecting })];
-        if (state.notice === "stuck") {
-          const reload = h("button", { type: "button", class: "primary", textContent: s.reload });
-          reload.addEventListener("click", () => location.reload());
-          nodes.push(h("p", { class: "warn", textContent: s.statusStuck, role: "alert" }), h("div", { class: "actions" }, reload));
-        }
-        nodes.push(...relayLine());
-        return nodes;
+        const body: Node[] = [];
+        if (state.notice === "stuck") body.push(h("p", { class: "warn", textContent: s.statusStuck, role: "alert" }), primary(s.reload, () => location.reload()));
+        return { title: s.dialogTitle, mark: "busy", lead: s.statusConnecting, body, footer: "change" };
       }
-      case "in-use-elsewhere": {
-        const useHere = h("button", { type: "button", class: "primary", textContent: s.useHere });
-        useHere.addEventListener("click", () => this.tw.takeOver());
-        return [h("p", { textContent: s.statusInUse }), h("div", { class: "actions" }, useHere), ...relayLine()];
-      }
-      case "disconnected": {
-        const reconnect = h("button", { type: "button", class: "primary", textContent: s.reconnect });
-        reconnect.addEventListener("click", () => void this.tw.connect());
-        return [h("p", { textContent: s.statusDisconnected }), h("div", { class: "actions" }, reconnect), ...relayLine()];
-      }
+      case "in-use-elsewhere":
+        return { title: s.dialogTitle, mark: "off", lead: s.statusInUse, body: [primary(s.useHere, () => this.tw.takeOver())], footer: "change" };
+      case "disconnected":
+        return { title: s.dialogTitle, mark: "off", lead: s.statusDisconnected, body: [primary(s.reconnect, () => void this.tw.connect())], footer: "change" };
       case "unreachable": {
-        if (state.notice === "too-large") return [h("p", { class: "warn", textContent: s.catalogTooLarge, role: "alert" }), ...relayLine()];
-        const retry = h("button", { type: "button", class: "primary", textContent: s.retry });
-        retry.addEventListener("click", () => void this.tw.connect());
-        return [
-          h("p", { class: "warn", textContent: s.statusUnreachable }),
-          h("p", { class: "muted" }, h("code", { textContent: state.relay ?? "" })),
-          h("div", { class: "actions" }, retry),
-          ...relayLine(),
-        ];
+        if (state.notice === "too-large") return { title: s.dialogTitle, mark: "warn", body: [h("p", { class: "warn", textContent: s.catalogTooLarge, role: "alert" })], footer: "change" };
+        return { title: s.dialogTitle, mark: "warn", lead: s.statusUnreachable, body: [primary(s.retry, () => void this.tw.connect())], footer: "change" };
       }
       case "relay-outdated": {
         // A relay deployed under another name is updated under that name: its address starts with it.
@@ -276,30 +362,33 @@ export class ConnectDialog {
         const command = isLoopback(state.relay)
           ? "npx tabwire-relay@latest dev"
           : `npx tabwire-relay@latest deploy${name && name !== "tabwire-relay" ? ` --name ${name}` : ""}`;
-        return [
-          h("p", { class: "warn", textContent: s.outdatedTitle }),
-          h("p", { textContent: s.outdatedHelp }),
-          h("div", { class: "copy-row" }, h("code", { textContent: command }), copyButton(this.tw, command, this.announce)),
-          ...relayLine(),
-        ];
+        return {
+          title: s.outdatedTitle,
+          mark: "warn",
+          lead: s.outdatedHelp,
+          body: [h("div", { class: "well" }, h("code", { textContent: command }), copyButton(this.tw, command, this.announce))],
+          footer: "change",
+        };
       }
       case "connected": {
         const connector = state.connector ?? "";
-        const forget = h("button", { type: "button", textContent: s.forget });
-        forget.addEventListener("click", () => {
-          if (confirm(s.forgetConfirm)) this.tw.forgetBrowser();
-        });
-        return [
-          h("p", { class: "ok", textContent: `● ${s.statusConnected}` }),
-          h("p", { textContent: s.connectorLabel }),
-          h("div", { class: "copy-row" }, h("code", { textContent: connector }), copyButton(this.tw, connector, this.announce)),
-          h("p", { class: "muted", textContent: s.connectorHelp }),
-          h("div", { class: "actions" }, forget),
-          ...relayLine(),
-        ];
+        return {
+          title: s.statusConnected,
+          mark: "on",
+          lead: s.connectorLabel,
+          body: [
+            h(
+              "div",
+              { class: "stack" },
+              h("div", { class: "well" }, addressCode(connector), copyButton(this.tw, connector, this.announce)),
+              h("p", { class: "small", textContent: s.connectorHelp }),
+            ),
+          ],
+          footer: "forget",
+        };
       }
       default:
-        return [];
+        return { title: s.dialogTitle, mark: "off", body: [] };
     }
   }
 
@@ -307,13 +396,13 @@ export class ConnectDialog {
     const s = this.tw.strings;
     // type="text": the browser's URL check would refuse addresses without https://, which are fine here.
     const input = h("input", { id: "relay", type: "text", inputMode: "url", autocapitalize: "off", placeholder: s.relayPlaceholder, value: this.relayDraft ?? this.tw.relay ?? "", spellcheck: false });
-    input.setAttribute("aria-label", s.relayPrompt);
     input.addEventListener("input", () => (this.relayDraft = input.value));
     // aria-disabled rather than disabled: a disabled button would drop keyboard focus while the address is checked.
     const save = h("button", { type: "submit", class: "primary", textContent: s.relaySave });
     if (this.submitting) save.setAttribute("aria-disabled", "true");
     const error = this.relayError ? h("p", { class: "bad", textContent: this.relayError, role: "alert" }) : null;
-    const form = h("form", {}, h("p", { textContent: s.relayPrompt }), input, error, h("p", { class: "muted", textContent: s.relayHelp }), h("div", { class: "actions" }, save));
+    const field = h("div", { class: "stack" }, h("label", { htmlFor: "relay", textContent: s.relayLabel }), input, error, h("p", { class: "small", textContent: s.relayHelp }));
+    const form = h("form", {}, field, save);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (this.submitting) return;

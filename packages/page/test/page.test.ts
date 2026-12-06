@@ -259,6 +259,18 @@ describe("one tab at a time", () => {
     tw.destroy();
   });
 
+  it("with autoConnect off, stays disconnected until the app connects, even on focus", async () => {
+    const tw = setup({ autoConnect: false });
+    expect(tw.getState().status).toBe("disconnected");
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeSocket.instances).toHaveLength(0);
+    void tw.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeSocket.instances).toHaveLength(1);
+    tw.destroy();
+  });
+
   it("forgets an unfinished take-over on disconnect", async () => {
     const tw = setup({ autoConnect: false });
     vi.stubGlobal("fetch", async () => {
@@ -718,14 +730,20 @@ describe("one tab at a time", () => {
     tw.destroy();
   });
 
-  it("doesn't offer another relay when the app fixes its relay", async () => {
-    const tw = setup();
-    await connected(tw);
-    tw.openConnectDialog();
-    const text = document.querySelector("tabwire-dialog")!.shadowRoot!.textContent;
-    expect(text).toContain(defaultStrings.statusConnected);
-    expect(text).not.toContain(defaultStrings.changeRelay);
-    tw.destroy();
+  it("offers another relay only when the user chose it", () => {
+    const dialogText = (tw: Tabwire) => {
+      tw.openConnectDialog();
+      const text = document.querySelector("tabwire-dialog")!.shadowRoot!.textContent;
+      tw.destroy();
+      return text;
+    };
+    const fixed = dialogText(setup({ autoConnect: false })); // disconnected: the view with that footer
+    expect(fixed).toContain(defaultStrings.statusDisconnected);
+    expect(fixed).not.toContain(defaultStrings.changeRelay);
+    sessionStorage.setItem("tabwire:relay", relay);
+    const chosen = dialogText(new Tabwire({ app: "demo", relay: "user", storage: sessionStorage, autoConnect: false }));
+    expect(chosen).toContain(defaultStrings.statusDisconnected);
+    expect(chosen).toContain(defaultStrings.changeRelay);
   });
 });
 

@@ -114,9 +114,8 @@ async function pageSocket(request: Request, env: Env, url: URL): Promise<Respons
 function home(url: URL): Response {
   return htmlPage({
     title: "Tabwire relay",
-    body: `<h1>Your Tabwire relay is running</h1>
-<p>Paste this address into an app's connect dialog:</p>
-<p class="card"><strong>${escapeHtml(url.origin)}</strong></p>
-<p class="muted">Relay version ${RELAY_VERSION}. This relay passes tool calls between your AI apps and your open app tabs, and never stores what they contain.</p>`,
+    body: `<div><h1>Your relay is running</h1><p class="lead">Paste this address into an app's connect dialog.</p></div>
+<p class="address">${escapeHtml(url.origin)}</p>
+<p class="footnote">Relay version ${RELAY_VERSION}. It passes calls between your AI apps and your open app tabs, and never stores what they contain.</p>`,
   });
 }

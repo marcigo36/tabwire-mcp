@@ -21,24 +21,28 @@ function enrollPage(app: string): Response {
   if (!isValidAppId(app)) return messagePage("Unknown app", "This link is missing a valid app id.");
   const nonce = newNonce();
   const body = `
-<h1>Connect this browser</h1>
-<p>A page wants to let your AI apps use its tools through your relay.</p>
-<dl class="card">
+<div>
+  <h1>Connect this browser</h1>
+  <p class="lead">A site wants your AI apps to use it through your relay.</p>
+</div>
+<dl class="facts">
   <dt>App</dt><dd>${escapeHtml(app)}</dd>
-  <dt>Page</dt><dd id="origin" class="muted">waiting for the page…</dd>
+  <dt>Asked by</dt><dd id="origin"><span class="muted">waiting for the page…</span></dd>
 </dl>
 <p id="insecure" class="warn" hidden>This page doesn't use HTTPS. Continue only if it runs on your own computer.</p>
 <p id="no-opener" class="bad" hidden>Open this window from the app's Connect button.</p>
 <form id="form">
-  <label for="passphrase">Owner passphrase</label>
-  <input id="passphrase" type="password" autocomplete="current-password" required disabled>
-  <p id="error" class="bad" role="alert" hidden></p>
+  <div class="field">
+    <label for="passphrase">Owner passphrase</label>
+    <input id="passphrase" type="password" autocomplete="current-password" aria-describedby="origin" required disabled>
+    <p id="error" class="bad" role="alert" hidden></p>
+  </div>
   <div class="actions">
     <button id="connect" class="primary" type="submit" disabled>Connect</button>
     <button id="cancel" type="button">Cancel</button>
   </div>
 </form>
-<p class="muted">Only enter your passphrase if you recognise the page above.</p>`;
+<p class="footnote">Only enter your passphrase if you recognise the site next to Asked by.</p>`;
 
   const script = `
 const app = ${scriptJson(app)};
@@ -51,6 +55,7 @@ function fail(message) { $("error").textContent = message; $("error").hidden = f
 
 if (!opener) {
   $("no-opener").hidden = false;
+  $("origin").textContent = "no page";
 } else {
   window.addEventListener("message", (event) => {
     if (event.source !== opener || origin) return;
@@ -58,7 +63,6 @@ if (!opener) {
     if (!data || data.type !== "tabwire:enroll-hello" || data.app !== app) return;
     origin = event.origin;
     $("origin").textContent = origin;
-    $("origin").classList.remove("muted");
     const u = new URL(origin);
     if (u.protocol !== "https:" && !loopback.includes(u.hostname)) $("insecure").hidden = false;
     $("passphrase").disabled = false;
@@ -87,7 +91,8 @@ $("form").addEventListener("submit", async (event) => {
     const data = await response.json();
     if (!response.ok) { fail(data.error || "Something went wrong."); $("connect").disabled = false; return; }
     opener.postMessage({ type: "tabwire:enrolled", app, token: data.token }, origin);
-    document.querySelector("main").innerHTML = "<h1>Connected</h1><p>You can close this window.</p>";
+    $("mark").classList.add("on");
+    $("content").innerHTML = '<div><h1>Connected</h1><p class="lead">You can close this window.</p></div>';
     setTimeout(() => window.close(), 600);
   } catch {
     fail("The relay didn't answer. Check your connection and try again.");

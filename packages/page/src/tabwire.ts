@@ -25,6 +25,7 @@ import {
   type ResultMessage,
   type CallingClient,
   type JsonObject,
+  type JsonValue,
   type PageMessage,
   type RelayInfo,
   type RelayMessage,
@@ -157,8 +158,8 @@ export interface ToolContext {
 /** A call from an AI agent, as {@link TabwireOptions.beforeAgentCall} sees it. */
 export interface AgentCall {
   /**
-   * What the AI wants: to call a tool, read a resource or get a prompt (the last
-   * two come from an exposed MCP server).
+   * What the AI wants: to call a tool, read a resource (the page's own or an
+   * exposed MCP server's) or get a prompt (an exposed MCP server's).
    */
   kind: "tool" | "resource" | "prompt";
   /** The tool or prompt name, or the resource URI. */
@@ -190,6 +191,18 @@ export interface McpSource {
   request(method: Exclude<CallMethod, "tools/call">, params: JsonObject, context: ToolContext): Promise<JsonObject>;
 }
 
+/** A resource the AI (or the user, in their AI app) can read: a fixed URI and how to read it. */
+export interface PageResource {
+  /** Any absolute URI, such as `codex://format`. */
+  uri: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+  /** Returns the contents: a string as text (`mimeType`, default text/plain), anything else as JSON. */
+  read(context: ToolContext): string | JsonValue | Promise<string | JsonValue>;
+}
+
 export interface PageTool<Args = any> extends Omit<ToolSpec, "inputSchema" | "outputSchema"> {
   /**
    * JSON Schema for the arguments; defaults to an object with no properties. Any
@@ -204,6 +217,12 @@ export interface PageTool<Args = any> extends Omit<ToolSpec, "inputSchema" | "ou
 export interface TabwireOptions {
   /** This app's id: lowercase letters, digits and dashes. Becomes `/s/<app>/mcp`. */
   app: string;
+  /**
+   * Told to the AI when it connects, before any call: how the app's data is
+   * laid out, which tool to start with. Up to 4,000 characters, shared with an
+   * exposed MCP server's own instructions (which follow).
+   */
+  instructions?: string;
   /**
    * `"user"` (the default) uses the relay address the user pastes in the connect
    * dialog. An app provider that hosts a relay passes its address instead.
@@ -254,6 +273,7 @@ export class Tabwire {
   private readonly options: TabwireOptions;
   private readonly storage: Storage | undefined;
   private readonly tools = new Map<string, PageTool>();
+  private readonly resources = new Map<string, PageResource>();
   private readonly listeners = new Set<(state: TabwireState) => void>();
   /** Calls offered recently, by id. */
   private readonly calls = new Map<string, CallRecord>();
@@ -310,10 +330,16 @@ export class Tabwire {
     }
     // A microtask, so listeners and tools registered right after construction are in place. A
     // disconnect() called meanwhile wins.
-    if (options.autoConnect !== false && this.state.status === "connecting") {
-      queueMicrotask(() => {
-        if (!this.stopped) void this.connect();
-      });
+    if (this.state.status === "connecting") {
+      if (options.autoConnect === false) {
+        // Stays off until the app calls connect() or takeOver(), even when the tab gains focus.
+        this.stopped = true;
+        this.state = { status: "disconnected", relay: this.state.relay };
+      } else {
+        queueMicrotask(() => {
+          if (!this.stopped) void this.connect();
+        });
+      }
     }
   }
 
@@ -331,6 +357,22 @@ export class Tabwire {
 
   unregisterTool(name: string): void {
     if (this.tools.delete(name)) this.scheduleCatalogUpdate();
+  }
+
+  // ── Resources ──────────────────────────────────────────────────────────────
+
+  /**
+   * Adds a resource, or replaces one with the same URI. Returns a function that
+   * removes it. Not every AI app lets the AI read resources on its own; for
+   * something the AI must know, use `instructions` or a read-only tool.
+   */
+  registerResource(resource: PageResource): () => void {
+    if (!isAbsoluteUri(resource.uri)) throw new Error(`Tabwire: invalid resource URI "${resource.uri}"`);
+    this.resources.set(resource.uri, resource);
+    this.scheduleCatalogUpdate();
+    return () => {
+      if (this.resources.get(resource.uri) === resource && this.resources.delete(resource.uri)) this.scheduleCatalogUpdate();
+    };
   }
 
   /**
@@ -377,13 +419,18 @@ export class Tabwire {
     const source = this.mcpSource;
     const tools = this.toolSpecs();
     if (tools.length > MAX_TOOLS) console.warn(`[tabwire] ${tools.length} tools; the relay keeps the first ${MAX_TOOLS}`);
+    // The page's own resources first; an exposed server's resource with the same URI is hidden.
+    const own = [...this.resources.values()].map(({ read: _read, ...spec }): ResourceSpec => spec);
+    const theirs = (source?.resources ?? []).filter((resource) => !this.resources.has(resource.uri));
+    const instructions = [this.options.instructions, source?.instructions].filter(Boolean).join("\n\n");
+    if (instructions.length > MAX_INSTRUCTIONS_CHARS) console.warn(`[tabwire] instructions are ${instructions.length} characters; the relay keeps the first ${MAX_INSTRUCTIONS_CHARS}`);
     const catalog: Catalog = {
       tools: tools.slice(0, MAX_TOOLS),
-      resources: (source?.resources ?? []).slice(0, MAX_RESOURCES),
+      resources: [...own, ...theirs].slice(0, MAX_RESOURCES),
       resourceTemplates: (source?.resourceTemplates ?? []).slice(0, MAX_RESOURCE_TEMPLATES),
       prompts: (source?.prompts ?? []).slice(0, MAX_PROMPTS),
       ...(source?.timeoutMs ? { readTimeoutMs: source.timeoutMs } : {}),
-      ...(source?.instructions ? { instructions: source.instructions.slice(0, MAX_INSTRUCTIONS_CHARS) } : {}),
+      ...(instructions ? { instructions: instructions.slice(0, MAX_INSTRUCTIONS_CHARS) } : {}),
     };
     return catalog;
   }
@@ -540,6 +587,8 @@ export class Tabwire {
     if (this.lifetime.signal.aborted) return;
     this.stopped = false;
     const relay = this.relay;
+    // Nothing to connect with: a take-over asked for now doesn't wait for a later connect().
+    if (!relay || !this.token) this.takingOver = false;
     if (!relay) return this.setState({ status: "needs-relay" });
     if (!this.token) return this.setState({ status: "needs-enrollment", relay });
     if (this.ws && this.ws.readyState <= WebSocket.OPEN) return;
@@ -850,10 +899,11 @@ export class Tabwire {
       return;
     }
 
-    // Reads served by an exposed MCP server. Failures go back as JSON-RPC errors.
+    // Reads: the page's own resources, or an exposed MCP server. Failures go back as JSON-RPC errors.
     // Capped: a huge message would make the result too large to send, and the socket would close over it.
     const fail = (message: string, code = INTERNAL_ERROR) => reply({ error: { code, message: message.slice(0, MAX_MESSAGE_CHARS) } });
-    const source = this.mcpSource;
+    const own = call.method === "resources/read" ? this.resources.get(String(params.uri ?? "")) : undefined;
+    const source = own ? { request: () => readOwn(own, context) } : this.mcpSource;
     // No MCP server (any more): the resource or prompt isn't there. "Not found", not "method not found":
     // the relay always declares both.
     if (!source) {
@@ -867,7 +917,8 @@ export class Tabwire {
       if (size > MAX_RESULT_CHARS) return fail(fill(this.strings.tooLarge, { size: `${Math.round(size / 1024)} KB` }));
       reply({ result });
     } catch (error) {
-      const code = isRecord(error) && typeof error.code === "number" ? error.code : INTERNAL_ERROR;
+      // An MCP server's error code passes through; a page's own read may throw a DOMException, whose code isn't JSON-RPC.
+      const code = !own && isRecord(error) && typeof error.code === "number" ? error.code : INTERNAL_ERROR;
       fail(error instanceof Error ? error.message : String(error), code);
     }
   }
@@ -1108,6 +1159,29 @@ const INTERNAL_ERROR = -32603;
 const RESOURCE_NOT_FOUND = -32002;
 /** Longest error message a page sends. */
 const MAX_MESSAGE_CHARS = 2_000;
+
+/** `URL.canParse`, which iPads before iOS 17 don't have. */
+function isAbsoluteUri(uri: unknown): boolean {
+  if (typeof uri !== "string") return false;
+  try {
+    new URL(uri);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A page resource's contents, as MCP's resources/read returns them. */
+async function readOwn(resource: PageResource, context: ToolContext): Promise<JsonObject> {
+  const value = await resource.read(context);
+  if (value === undefined || typeof value === "string") {
+    const mimeType = typeof resource.mimeType === "string" ? resource.mimeType : "text/plain";
+    return { contents: [{ uri: resource.uri, mimeType, text: value ?? "" }] };
+  }
+  const text = JSON.stringify(value) ?? "null"; // a function or symbol stringifies to nothing
+  const mimeType = "application/json";
+  return { contents: [{ uri: resource.uri, mimeType, text }] };
+}
 
 /** What a read asks for, as beforeAgentCall sees it. */
 function readTarget(method: Exclude<CallMethod, "tools/call">, params: JsonObject): Pick<AgentCall, "kind" | "name" | "args"> {

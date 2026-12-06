@@ -48,12 +48,13 @@ The AI reads your tool's name, description and schema, and nothing else. A few h
 | Option | Default | |
 | --- | --- | --- |
 | `app` | required | Your app's id: lowercase letters, digits and dashes. It becomes the connector address `/s/<app>/mcp`, so keep it stable. |
+| `instructions` | | Told to the AI when it connects: your data format, which tool to start with. See [Instructions and resources](#instructions-and-resources). |
 | `title` | `document.title` | The name the AI uses for your app, as in "Recipe Box isn't open". |
 | `relay` | `"user"` | `"user"` asks the user for their relay address in the connect dialog. Pass an address to fix it, for example `"http://localhost:8787"` in development. |
 | `debug` | `false` | Logs connection events and every call, with arguments and results, to the console. |
 | `strings` | English | Replaces any text in the dialog. See [Translating](#translating). |
 | `storage` | `localStorage` | Where the relay address and this browser's token are kept. |
-| `autoConnect` | `true` | Connect on page load when this browser is already connected. |
+| `autoConnect` | `true` | Connect on page load when this browser is already connected. With `false`, an already connected browser's status is `disconnected` until you call `connect()` or `takeOver()`. |
 | `beforeAgentCall` | | Runs before every AI call; throw to refuse it. See [Before each AI call](#before-each-ai-call). |
 | `reloadWhenStuck` | `false` | Reload the page when the browser can't open a connection at all, a WebKit bug after waking from the background. Only for pages that lose nothing on reload. |
 
@@ -80,6 +81,8 @@ remove(); // unregisters it again
 
 Tools can come and go at any time. The relay always has the current list, and the AI keeps seeing it while the tab is closed.
 
+The `Args` type of `execute` isn't inferred from `inputSchema`: pass it yourself (`registerTool<{ id: string }>`). If you'd rather declare arguments once, write the tools with zod in an MCP server and [expose it](#already-have-an-mcp-server).
+
 **What `execute` can return**
 
 | You return | The AI gets |
@@ -92,6 +95,31 @@ Tools can come and go at any time. The relay always has the current list, and th
 | a thrown error | an error result: "The app reported an error: …" |
 
 `tabwire.callTool(name, args)` runs a tool directly, without the relay. It's handy in your own tests.
+
+## Instructions and resources
+
+What the AI should know before its first call, such as how your data is laid out, goes in `instructions`. AI apps that support MCP instructions read them when they connect (up to 4,000 characters, shared with an [exposed MCP server](#already-have-an-mcp-server)'s own, which follow yours):
+
+```ts
+const tabwire = new Tabwire({
+  app: "recipe-box",
+  instructions: "Quantities are metric. Call list_recipes first; recipe ids are stable.",
+});
+```
+
+Resources are documents the user (and in some AI apps, the AI) can read:
+
+```ts
+tabwire.registerResource({
+  uri: "recipes://format",
+  name: "format",
+  description: "How recipes are structured",
+  mimeType: "text/markdown",
+  read: () => formatGuide,          // a string is sent as text, anything else as JSON
+});
+```
+
+`registerResource` returns a function that removes the resource. Many AI apps let only the user attach resources, so if the AI must read something, put it in `instructions` or a read-only tool. For resource templates and prompts, [expose an MCP server](#already-have-an-mcp-server).
 
 ## Already have an MCP server?
 
@@ -115,7 +143,7 @@ The MCP SDK is needed only for this entry point: install `@modelcontextprotocol/
 
 ## Before each AI call
 
-`beforeAgentCall` runs before every call from an AI, ahead of the tool (and before resource reads and prompts from an [exposed MCP server](#already-have-an-mcp-server)). Use it to show that an AI is working, close an open editor, or ask the user. Throw to refuse the call: the tool doesn't run, and the AI gets your message, so say why and what would help. To ask the user, show your own dialog and wait for it; don't use `confirm()`, which blocks the page so it can't answer the relay, and other calls then reconnect.
+`beforeAgentCall` runs before every call from an AI, ahead of the tool, and before every resource read and prompt. Use it to show that an AI is working, close an open editor, or ask the user. Throw to refuse the call: the tool doesn't run, and the AI gets your message, so say why and what would help. To ask the user, show your own dialog and wait for it; don't use `confirm()`, which blocks the page so it can't answer the relay, and other calls then reconnect.
 
 ```ts
 const tabwire = new Tabwire({
@@ -149,7 +177,7 @@ tabwire.subscribe(({ status }) => {
 | `unreachable` | The relay isn't answering. Retrying. |
 | `in-use-elsewhere` | Another tab or browser has this app's connection. The dialog offers **Use here**. |
 | `relay-outdated` | The relay is older than this library needs. The dialog shows the update command, and checks again when it's opened. |
-| `disconnected` | Your app called `disconnect()`. `connect()` or `takeOver()` connects again. |
+| `disconnected` | Your app called `disconnect()`, or created the Tabwire with `autoConnect: false` in a connected browser and hasn't connected yet. `connect()` or `takeOver()` connects. |
 
 `notice` adds a detail for the dialog: `"stuck"` (a reload helps, an iOS Safari bug), `"rejected"` (the relay no longer knows this browser), `"popup-blocked"`, or `"too-large"` with `unreachable` (your tools, resources and prompts are over the 1 MB the relay keeps; nothing retries until they're fewer).
 
@@ -162,6 +190,15 @@ tabwire.subscribe(({ status }) => {
 An app's connection belongs to one tab at a time, and AI calls go only there, so the user always knows which tab the AI is working in. A tab opened later doesn't take it: its status is `in-use-elsewhere`, and the dialog's **Use here** button moves the connection with `takeOver()`. The tab that loses it stays disconnected until someone moves it back, so tabs never fight over it.
 
 If you'd rather the connection follow the user, call `tabwire.takeOver()` yourself, for example when the tab gains focus or an edit starts. Reconnects after a reload or a network drop keep the connection in the same tab without asking.
+
+**Your app already has a one-tab rule?** Let it decide: create the Tabwire with `autoConnect: false`, then call `takeOver()` in the tab your rule picks and `disconnect()` in the others.
+
+```ts
+const tabwire = new Tabwire({ app: "recipe-box", autoConnect: false });
+myTabLock.onChange((isMine) => (isMine ? tabwire.takeOver() : tabwire.disconnect()));
+```
+
+If the browser isn't connected to the relay yet, `takeOver()` only updates the status (`needs-relay` or `needs-enrollment`). The tab where the user then connects the browser takes the connection, since the user is in it. Your other tabs see the new connection on their next `takeOver()` or `connect()`, or on reload.
 
 ## React
 
@@ -188,6 +225,35 @@ Tool names are per page: if two mounted components register the same name, the l
 
 Tools registered after the page connects reach the relay a moment later. If they mount late (after data loads, say), a reload can briefly offer fewer tools, and a call waiting for the tab may be told its tool is gone and to list the tools again. To avoid that, create the Tabwire with `autoConnect: false` and call `tabwire.connect()` once your tools are registered.
 
+## Look
+
+The dialog follows the system's light or dark mode. To bring it closer to your app, set any of three CSS variables in your own stylesheet:
+
+```css
+tabwire-dialog {
+  --tabwire-accent: #0f766e;        /* default: indigo */
+  --tabwire-font: "Inter", sans-serif; /* default: the system font */
+  --tabwire-radius: 6px;            /* buttons and fields, default 12px; the dialog's other corners scale with it */
+}
+```
+
+In dark mode the main button is white, and the accent colours only the status mark and focus rings. A dark brand colour makes those rings hard to see there, so set a lighter accent inside your own `@media (prefers-color-scheme: dark)` rule. In light mode the main button has white text on the accent, so a pale accent won't work. The dialog doesn't load fonts, so `--tabwire-font` should name one your page already loads. These variables don't reach the passphrase window and the consent page: those belong to the relay, so the user can tell they're on it, not on your app.
+
+### Your own dialog
+
+If the dialog doesn't fit your app, build your own from the same calls it uses. Don't call `openConnectDialog()`, and the built-in dialog never appears. Show one view per [`status`](#connection-state):
+
+| `status` | Show | Call |
+| --- | --- | --- |
+| `needs-relay` | A field for the relay address | `await tabwire.setRelay(input)`. It resolves to `"invalid"`, `"unreachable"` or `"not-a-relay"` to show as an error, or `undefined` once saved. |
+| `needs-enrollment`, `enrolling` | A Connect button (busy while `enrolling`). `notice: "rejected"` means the relay no longer knows this browser. | `tabwire.startEnrollment()`, straight from the click handler: it opens the relay's passphrase window, and browsers block a popup opened later. `notice: "popup-blocked"` means it was blocked. |
+| `connecting` | Progress | With `notice: "stuck"`, offer to reload the page. |
+| `connected` | `connector`, with a copy button, and how to add it to an AI app | `tabwire.forgetBrowser()` disconnects this browser from the relay. |
+| `in-use-elsewhere` | That another tab has the connection | `tabwire.takeOver()` |
+| `unreachable`, `relay-outdated`, `disconnected` | The problem, with a retry | `tabwire.connect()`. Not with `notice: "too-large"`: retrying can't help until the app offers less. |
+
+`tabwire.relay` is the saved relay address, and `tabwire.clearRelay()` asks for a new one (not when you passed `relay`: then `relayIsFixed` is true). `tabwire.strings` holds the default texts, if you want to reuse them.
+
 ## Translating
 
 Every piece of UI text lives in one table. Override any of it:
@@ -199,7 +265,7 @@ new Tabwire({
 });
 ```
 
-The keys and English defaults are in [`src/strings.ts`](src/strings.ts).
+The keys and English defaults are in [`src/strings.ts`](src/strings.ts). `noResult`, `failed`, `refused` and `tooLarge` aren't shown to the user: they're sent to the AI as tool results, so there's usually no need to translate them.
 
 ## Content Security Policy
 

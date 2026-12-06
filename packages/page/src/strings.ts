@@ -7,6 +7,7 @@ export interface Strings {
   close: string;
   // Relay address
   relayPrompt: string;
+  relayLabel: string;
   relayHelp: string;
   relayPlaceholder: string;
   relaySave: string;
@@ -46,7 +47,8 @@ export interface Strings {
   // Outdated relay
   outdatedTitle: string;
   outdatedHelp: string;
-  // Tool results
+  // Sent to the AI, not shown to the user. AI agents read any language, but keep
+  // these in English unless your users' AI works in theirs.
   noResult: string;
   failed: string;
   /** `beforeAgentCall` refused the call. */
@@ -58,15 +60,16 @@ export interface Strings {
 export const defaultStrings: Strings = {
   dialogTitle: "Connect your AI",
   close: "Close",
-  relayPrompt: "Paste your relay address",
-  relayHelp: "Setting up a relay prints its address, for example https://tabwire-relay.you.workers.dev. You only paste it once in this browser.",
+  relayPrompt: "Paste your relay address. You only do this once in this browser.",
+  relayLabel: "Relay address",
+  relayHelp: "Setting up a relay prints this address.",
   relayPlaceholder: "https://tabwire-relay.you.workers.dev",
   relaySave: "Continue",
   relayInvalid: "That isn't a relay address. Use https://, or http:// only for localhost.",
   relayUnreachable: "Couldn't reach a relay at that address.",
   relayNotARelay: "That address answers, but it isn't a Tabwire relay.",
   changeRelay: "Use a different relay",
-  enrollPrompt: "Connect this browser to your relay. You'll be asked for your owner passphrase once.",
+  enrollPrompt: "Connect this browser to your relay. You'll enter your owner passphrase once.",
   enrollButton: "Connect this browser",
   enrollWaiting: "Finish in the window that opened…",
   enrollPopupBlocked: "Your browser blocked the window. Allow pop-ups for this site and try again.",
@@ -74,16 +77,16 @@ export const defaultStrings: Strings = {
   statusConnecting: "Connecting to your relay…",
   statusStuck: "Your browser can't open a connection to the relay, although the relay is answering. Reloading the page usually fixes this.",
   reload: "Reload page",
-  statusConnected: "Connected to your relay",
+  statusConnected: "Connected",
   statusUnreachable: "Can't reach your relay right now.",
   catalogTooLarge: "This app offers more to AI than your relay can keep. Tell the app's developer; your relay is fine.",
   retry: "Try again",
-  statusDisconnected: "Disconnected. AI agents can't use this app until you connect again.",
+  statusDisconnected: "Not connected. AI agents can't use this app until you connect.",
   reconnect: "Connect",
   statusInUse: "Your AI is using this app in another tab or browser.",
   useHere: "Use here",
-  connectorLabel: "Add this address to your AI app",
-  connectorHelp: "It's an MCP server address. In Claude, open Settings › Connectors › Add custom connector. In ChatGPT, Cursor, VS Code or another agent, add it as a remote MCP server.",
+  connectorLabel: "Add this address to your AI app as a connector.",
+  connectorHelp: "In Claude: Settings › Connectors › Add custom connector. In ChatGPT, Cursor, VS Code or another agent, add it as a remote MCP server.",
   copy: "Copy",
   copied: "Copied",
   forget: "Forget this browser",

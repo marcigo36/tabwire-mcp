@@ -143,6 +143,40 @@ describe("@tabwire/page against the relay", () => {
     await client.close();
   });
 
+  it("serves the page's own resources and instructions, without the MCP SDK", async () => {
+    const app = "own-resources";
+    const storage = new MemoryStorage();
+    const { body } = await enroll(base, app, passphrase);
+    storage.setItem("tabwire:relay", base);
+    storage.setItem(`tabwire:token:${app}@${base}`, body.token!);
+
+    const tw = new Tabwire({ app, title: "Codex", storage, instructions: "Characters have a level from 1 to 20." });
+    tw.registerResource({ uri: "codex://format", name: "format", description: "The data format", mimeType: "text/markdown", read: () => "# Format" });
+    const removeStats = tw.registerResource({ uri: "codex://stats", name: "stats", read: () => ({ characters: 3 }) });
+    expect(() => tw.registerResource({ uri: "not a uri", name: "bad", read: () => "" })).toThrow(/invalid resource URI/);
+    await waitFor(tw, "connected");
+
+    const client = new Client({ name: "page-e2e", version: "0.0.0" });
+    const token = await authorize(base, app, passphrase);
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/s/${app}/mcp`), { authProvider: { token: async () => token } }));
+
+    expect(client.getInstructions()).toContain("Characters have a level from 1 to 20.");
+    expect((await client.listResources()).resources).toEqual([
+      { uri: "codex://format", name: "format", description: "The data format", mimeType: "text/markdown" },
+      { uri: "codex://stats", name: "stats" },
+    ]);
+    expect((await client.readResource({ uri: "codex://format" })).contents).toEqual([{ uri: "codex://format", mimeType: "text/markdown", text: "# Format" }]);
+    expect((await client.readResource({ uri: "codex://stats" })).contents).toEqual([{ uri: "codex://stats", mimeType: "application/json", text: '{"characters":3}' }]);
+
+    removeStats();
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await client.listResources()).resources.map((r) => r.uri)).toEqual(["codex://format"]);
+    await expect(client.readResource({ uri: "codex://stats" })).rejects.toThrow(/not found/);
+
+    tw.destroy();
+    await client.close();
+  });
+
   it("serves an MCP server's tools, resources and prompts as is", async () => {
     const app = "mcp-adapter";
     const storage = new MemoryStorage();

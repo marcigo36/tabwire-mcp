@@ -180,17 +180,21 @@ function consentBody(app: string, details: ConsentDescription, target: RedirectT
       ? "This sends access to a program on your computer. Continue only if you just started signing in from it, for example in Claude Code or Cursor."
       : `Continue only if you just started adding ${escapeHtml(app)} in ${escapeHtml(target.name)} yourself. A link from someone else could connect their account instead.`;
   return `
-<h1>Allow ${escapeHtml(details.clientName)} to use ${escapeHtml(app)}?</h1>
-<p>Calls go to the tab of ${escapeHtml(app)} that holds its connection.</p>
-<dl class="card">
+<div>
+  <h1>Allow ${escapeHtml(details.clientName)} to use ${escapeHtml(app)}?</h1>
+  <p class="lead">Its calls go to the tab of ${escapeHtml(app)} that holds the connection.</p>
+</div>
+<dl class="facts">
   <dt>App</dt><dd>${escapeHtml(app)}</dd>
   <dt>Client</dt>${who}
   <dt>Access goes to</dt><dd>${escapeHtml(target.name)} <span class="muted">(${escapeHtml(details.redirectHost)})</span></dd>
 </dl>
 <p class="warn">${warning}</p>
 <form method="post">
-  <label for="passphrase">Owner passphrase</label>
-  <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" autofocus>
+  <div class="field">
+    <label for="passphrase">Owner passphrase</label>
+    <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" autofocus>
+  </div>
   <div class="actions">
     <button class="primary" name="decision" value="approve">Allow</button>
     <button name="decision" value="deny" formnovalidate>Deny</button>

@@ -5,6 +5,7 @@ export {
   normalizeRelay,
   type AgentCall,
   type McpSource,
+  type PageResource,
   type PageTool,
   type TabwireNotice,
   type TabwireOptions,

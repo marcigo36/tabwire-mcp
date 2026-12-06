@@ -98,7 +98,7 @@ export interface Catalog {
   prompts: PromptSpec[];
   /** Time limit for resource reads and prompts, in ms (default 20 s, at most 120 s). */
   readTimeoutMs?: number;
-  /** The exposed MCP server's own instructions, passed on to AI clients after the relay's. */
+  /** The page's `instructions`, then an exposed MCP server's own, passed on to AI clients after the relay's. */
   instructions?: string;
 }
 
