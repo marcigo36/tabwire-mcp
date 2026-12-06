@@ -14,7 +14,7 @@
   <a href="#security">Security</a>
 </p>
 
-Tabwire turns your web app's open tab into tools any AI agent can call: Claude, ChatGPT, Cursor, VS Code, Claude Code, or anything else that speaks [MCP](https://modelcontextprotocol.io). The agent works with your users' data through your app's own code, from a computer or a phone.
+Tabwire turns your web app's open tab into tools any AI agent can call: Claude, ChatGPT, VS Code, Claude Code, Codex, or another [MCP](https://modelcontextprotocol.io) client that signs in the way MCP now recommends (see [Works with](#works-with)). The agent works with your users' data through your app's own code, from a computer or a phone.
 
 - **Your code does the work.** No scraping, no clicking through the page. You write the tools, and they run in your app with your validation and your save path.
 - **Any agent, any device.** Each app becomes a standard MCP server with standard OAuth sign-in. Add it once to the AI app you use, and it works on every device that AI app runs on.
@@ -92,22 +92,24 @@ It logs in to Cloudflare (a free account is enough), deploys the relay, and asks
 
 **2. Connect the app.** In the app, press **Connect**, paste the relay address, and type the passphrase. The app then shows its MCP address.
 
-**3. Add it to your AI.** Paste the MCP address where your AI app takes a remote MCP server, then sign in with the passphrase. In Claude, that's **Settings › Connectors › Add custom connector**, and it then works in Claude's mobile apps too. In ChatGPT, Cursor, VS Code and others, it's their remote MCP server setting.
+**3. Add it to your AI.** Paste the MCP address where your AI app takes a remote MCP server, then sign in with the passphrase. In Claude, that's **Settings › Connectors › Add custom connector**, and it then works in Claude's mobile apps too. In ChatGPT, VS Code and others, it's their remote MCP server setting (see [Works with](#works-with)).
 
 One relay serves every Tabwire app the user has. Updating it is `npx tabwire-relay@latest deploy`.
 
 ## Works with
 
-Tabwire speaks plain MCP over HTTP, with OAuth sign-in, so it works with any MCP client the relay allows to sign in. For safety, the relay sends sign-ins only to the clients it knows and to programs on your own computer:
+Tabwire speaks plain MCP over HTTP, with OAuth sign-in. An AI app signs in if it identifies itself with a [client metadata document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) (CIMD), the way MCP now recommends; the relay has no client registration (DCR), so strangers can't fill its storage. For safety, the relay sends sign-ins only to the clients it knows and to programs on your own computer:
 
-| Client | Sign-in | Tried |
+| Client | Works | Tried |
 | --- | --- | --- |
-| Claude: web, desktop, iPhone, iPad, Android | Built in | ✓ on the web and iPad |
-| Claude Code, Codex, Gemini CLI and other local agents | Programs on your computer | ✓ by the test suite, which signs in the same way |
-| ChatGPT | Built in | Not yet |
-| VS Code | Built in | Not yet |
-| Cursor | Built in | Not yet |
-| Anything else | The relay owner allows its sign-in address (see the [relay settings](packages/relay#settings)) | — |
+| Claude: web, desktop, iPhone, iPad, Android | ✓ | ✓ on the web and iPad |
+| Claude Code | Should | Not yet: the relay accepts its client metadata document |
+| ChatGPT | Should | Not yet: the relay accepts its client metadata document |
+| Codex | Should, with a deployed relay | Not yet: the relay accepts its client metadata document |
+| VS Code 1.106 and later | Should | Not yet: the relay accepts its client metadata document |
+| Cursor | Not until Cursor supports client metadata documents | — |
+| Gemini CLI, Mistral Le Chat | No: they only register (DCR) | — |
+| Anything else | If it supports client metadata documents, and its sign-in address is a program on your computer or one the relay owner allows (see the [relay settings](packages/relay#settings)) | — |
 
 ## Develop locally
 
@@ -133,7 +135,7 @@ Then add the app to a local agent. For Claude Code:
 claude mcp add --transport http recipe-box http://localhost:8787/s/recipe-box/mcp
 ```
 
-Run `/mcp` in Claude Code to sign in, and ask it to use your app. Other local agents take the same address in their MCP settings. Hosted apps like claude.ai and ChatGPT can't reach your computer, so they need a deployed relay.
+Run `/mcp` in Claude Code to sign in, and ask it to use your app. Other local agents that support client metadata documents take the same address in their MCP settings, except Codex, which signs in only to a deployed relay. Hosted apps like claude.ai and ChatGPT can't reach your computer, so they need a deployed relay.
 
 ## Phones and tablets
 
@@ -142,6 +144,7 @@ iOS and iPadOS pause a browser tab soon after it leaves the screen, and no web A
 - A call waits up to 90 seconds for the tab to come back, and the page reconnects the moment it's shown again.
 - The first time the AI uses an app's tools in a conversation, it's asked to tell the user to keep the app open on screen until it reports back.
 - If the tab doesn't come back in time, the AI is told the app isn't open, and asks the user to switch to it.
+- An AI app that gives up on a call sooner shows its own timeout message instead. Claude allows 300 seconds; clients built on the MCP SDK's defaults allow 60.
 
 In practice: ask your AI, switch to the app, and the call lands. On a computer, background tabs keep working.
 
@@ -150,10 +153,10 @@ In practice: ask your AI, switch to the app, and the call lands. On a computer, 
 - **One key.** The owner passphrase is the only key to a relay. It's needed to connect a browser and to sign an AI app in. Ten wrong tries within 15 minutes lock it for a while.
 - **One lock.** `npx tabwire-relay passphrase` changes it and signs out every browser and every AI connection at once.
 - **Bound to your site.** A browser's connection is tied to the app's origin, which the browser itself reports. A copied token is useless on another site.
-- **Known clients only.** Sign-in uses OAuth, and a token can only go to the clients listed [above](#works-with), to programs on your own computer, or to addresses the relay owner adds. A stranger's look-alike client can't receive one, even if you type your passphrase.
+- **Known clients only.** Sign-in uses OAuth, and a token can only go to the clients [above](#works-with) that can sign in, to programs on your own computer, or to addresses the relay owner adds. A stranger's look-alike client can't receive one, even if you type your passphrase.
 - **Checked arguments.** The relay checks every call's arguments against the tool's schema before your code sees them.
 - **Your approvals.** Your AI app's own settings decide which tools run freely and which ask first. Mark risky tools with `annotations: { destructiveHint: true }`. Your app hears of every call first through `beforeAgentCall`, and can refuse it.
-- **Hard to exhaust.** New AI client registrations are capped at 100 a day, so a stranger can't use up a free Cloudflare plan's storage writes and break sign-ins.
+- **Hard to exhaust.** AI apps identify themselves with a document they host, so signing in stores nothing until you type your passphrase. A stranger can't use up a free Cloudflare plan's storage writes and break sign-ins.
 - **Nothing stored.** Tool arguments and results pass through memory only. The relay stores the tool list, hashed tokens and the sign-in records it needs, and nothing else.
 
 ## Packages

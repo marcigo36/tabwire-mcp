@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, isValidAppId, type RelayInfo } from "@tabwire/page/protocol";
 import { handleEnroll } from "./enroll";
-import { RELAY_VERSION, hubFor, ownerOf, withOAuthKv, type Env } from "./env";
+import { RELAY_VERSION, hubFor, withOAuthKv, type Env } from "./env";
 import { escapeHtml, htmlPage } from "./html";
 import { handleAuthorize, tenantFor } from "./oauth";
 
@@ -35,64 +35,15 @@ export default {
       const tenant = tenantFor(url.origin, app);
       if (rest === "/mcp" || rest.startsWith("/mcp/")) return tenant.resourceServer.fetch(request, env, ctx);
       if (rest === "/authorize") return handleAuthorize(request, env, app, tenant);
-      if (rest === "/register" && request.method === "POST") {
-        // Read first: the library would store up to 1 MiB per client for 90 days, filling KV's free 1 GB.
-        const body = await readUpTo(request, MAX_REGISTRATION_BYTES);
-        if (body === undefined) return registrationTooLarge();
-        if (!(await ownerOf(env).allowRegistration())) return registrationsUsedUp();
-        return tenant.authServer.fetch(new Request(request, { body }), env, ctx);
-      }
-      // The token endpoint (codes, refreshes, revocations) and discovery.
+      // The token endpoint (codes, refreshes, revocations) and discovery. There's no client
+      // registration: AI apps identify themselves with a metadata document (CIMD), which
+      // stores nothing, so strangers can't use up the free plan's KV writes (decided Dec 6).
       return tenant.authServer.fetch(request, env, ctx);
     }
 
     return new Response("Not found", { status: 404 });
   },
 } satisfies ExportedHandler<Env>;
-
-/** A client registration is a few hundred bytes; real ones stay far below this. */
-const MAX_REGISTRATION_BYTES = 16 * 1024;
-
-/** The request body, or undefined when it's longer than `max` bytes. */
-async function readUpTo(request: Request, max: number): Promise<Uint8Array | undefined> {
-  if (Number(request.headers.get("Content-Length") ?? 0) > max) return undefined;
-  const reader = request.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  const body = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return body;
-}
-
-function registrationTooLarge(): Response {
-  return Response.json(
-    { error: "invalid_client_metadata", error_description: `Client metadata must be under ${MAX_REGISTRATION_BYTES / 1024} KB.` },
-    { status: 413, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } },
-  );
-}
-
-/** RFC 7591 error for a registration refused by the daily cap. Browser-based clients can read it (CORS). */
-function registrationsUsedUp(): Response {
-  return Response.json(
-    { error: "invalid_client_metadata", error_description: "This relay has registered as many new AI clients as it allows today. Try again tomorrow." },
-    { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "3600", "Access-Control-Allow-Origin": "*" } },
-  );
-}
 
 function info(request: Request): Response {
   const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET", "Cache-Control": "no-store" };

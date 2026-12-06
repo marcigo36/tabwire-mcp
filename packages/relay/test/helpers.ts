@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import WebSocket from "ws";
+import { TEST_CLIENT_ID } from "./test-clients.mjs";
 import type { CallMessage, Catalog, JsonObject, RelayMessage, ToolSpec, WelcomeMessage } from "@tabwire/page/protocol";
 
 export const PAGE_ORIGIN = "http://localhost:5173";
@@ -127,27 +128,11 @@ function base64url(buf: Buffer): string {
   return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export async function registerClient(base: string, app: string, redirectUri: string) {
-  const res = await fetch(`${base}/s/${app}/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      redirect_uris: [redirectUri],
-      token_endpoint_auth_method: "none",
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      client_name: "Integration test",
-    }),
-  });
-  if (!res.ok) throw new Error(`register failed: ${res.status} ${await res.text()}`);
-  return ((await res.json()) as { client_id: string }).client_id;
-}
-
 const LOCAL_CALLBACK = "http://127.0.0.1:33418/callback";
 
-/** Registers a client and opens the consent page, as an MCP client sends the user there. */
+/** Opens the consent page for the test client with this redirect, as an MCP client sends the user there. */
 export async function openConsent(base: string, app: string, redirectUri = LOCAL_CALLBACK) {
-  const clientId = await registerClient(base, app, redirectUri);
+  const clientId = TEST_CLIENT_ID;
   const verifier = base64url(randomBytes(32));
   const challenge = base64url(createHash("sha256").update(verifier).digest());
   const resource = `${base}/s/${app}/mcp`;

@@ -57,7 +57,7 @@ npx tabwire-relay dev
 
 Runs the same relay on `http://localhost:8787`, with its own passphrase. The passphrase is generated on the first run, kept in `~/.config/tabwire`, and printed at every start, and your connections survive restarts. Requests are logged as they come in.
 
-Only clients on your computer can reach it, such as Claude Code, Cursor or VS Code. Hosted AI apps like claude.ai and ChatGPT connect from their own servers, so they need a deployed relay.
+Only clients on your computer can reach it, such as Claude Code or VS Code. Hosted AI apps like claude.ai and ChatGPT connect from their own servers, so they need a deployed relay. Codex can't sign in to it either: chatgpt.com answers 403 when a relay on your computer fetches Codex's client metadata document, while a deployed relay gets it (checked Dec 6, 2026).
 
 ## remove
 

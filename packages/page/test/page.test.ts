@@ -286,6 +286,136 @@ describe("one tab at a time", () => {
     tw.destroy();
   });
 
+  it("tries again when an app whose catalog was too large offers less, not more", async () => {
+    const tw = setup();
+    const big = tw.registerTool({ name: "big", description: "x", execute: () => "" });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    socket.receive(welcome(false, "too-large"));
+    socket.closedByRelay(4401);
+    expect(tw.getState()).toMatchObject({ status: "unreachable", notice: "too-large" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.instances).toHaveLength(1); // nothing changed, so no retry
+
+    const more = tw.registerTool({ name: "more", description: "y", execute: () => "" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeSocket.instances).toHaveLength(1); // still growing: it would be refused again
+    more();
+    big();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(tw.getState().status).toBe("connecting"); // the relay is fine: not "unreachable"
+    await vi.advanceTimersByTimeAsync(50);
+    const again = FakeSocket.instances[1]!;
+    again.open();
+    again.receive(welcome(true));
+    expect(tw.getState().status).toBe("connected");
+    tw.destroy();
+  });
+
+  it("tries again for a smaller catalog even before the relay has closed the refused socket", async () => {
+    const tw = setup();
+    const big = tw.registerTool({ name: "big", description: "x", execute: () => "" });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    socket.receive(welcome(false, "too-large")); // the relay's close is still on its way
+    big();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeSocket.instances).toHaveLength(2);
+    socket.closedByRelay(4401); // arrives late, and changes nothing
+    const again = FakeSocket.instances[1]!;
+    again.open();
+    again.receive(welcome(true));
+    expect(tw.getState().status).toBe("connected");
+    tw.destroy();
+  });
+
+  it("tries again when the app trimmed its catalog while the refused hello was on its way", async () => {
+    const tw = setup();
+    const big = tw.registerTool({ name: "big", description: "x", execute: () => "" });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    big(); // before the relay answers
+    await vi.advanceTimersByTimeAsync(100);
+    socket.receive(welcome(false, "too-large"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeSocket.instances).toHaveLength(2);
+    tw.destroy();
+  });
+
+  it("never takes the connection over in its own retry for a smaller catalog", async () => {
+    const tw = setup({ autoConnect: false });
+    const big = tw.registerTool({ name: "big", description: "x", execute: () => "" });
+    tw.takeOver(); // "Use here"
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    expect(socket.hello().takeOver).toBe(true);
+    socket.receive(welcome(false, "too-large"));
+
+    big(); // minutes later, maybe while another tab is in use
+    await vi.advanceTimersByTimeAsync(100);
+    const again = FakeSocket.instances[1]!;
+    again.open();
+    expect(again.hello().takeOver).toBe(false);
+    tw.destroy();
+  });
+
+  it("reconnects, rather than stopping, when a catalog update is too large after the welcome", async () => {
+    const tw = setup();
+    const socket = await connected(tw);
+    socket.closedByRelay(4413);
+    expect(tw.getState().status).toBe("connecting");
+    expect(tw.getState().notice).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(FakeSocket.instances).toHaveLength(2); // its hello gets the relay's exact answer
+    tw.destroy();
+  });
+
+  it("lets a running tool finish when the reconnect is refused as too large", async () => {
+    const tw = setup();
+    let signal: AbortSignal | undefined;
+    let finish: (value: string) => void = () => {};
+    tw.registerTool({ name: "slow", description: "", execute: (_args, context) => {
+      signal = context.signal;
+      return new Promise<string>((resolve) => (finish = resolve));
+    } });
+    const socket = await connected(tw);
+    offer(socket, "call-1", "slow");
+    run(socket, "call-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal?.aborted).toBe(false);
+
+    socket.closedByRelay(4413); // a catalog update the relay couldn't store
+    await vi.advanceTimersByTimeAsync(5_000);
+    const again = FakeSocket.instances[1]!;
+    again.open();
+    again.receive(welcome(false, "too-large"));
+    expect(signal?.aborted).toBe(false); // the relay asks for it again once a smaller catalog connects
+    finish("done");
+    tw.destroy();
+  });
+
+  it("stops, as too large, when the relay closes a hello over its message limit", async () => {
+    const tw = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    FakeSocket.instances[0]!.open();
+    FakeSocket.instances[0]!.closedByRelay(4413);
+    expect(tw.getState()).toMatchObject({ status: "unreachable", notice: "too-large" });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    tw.destroy();
+  });
+
+  it("says a website that isn't a relay is not a relay, not unreachable", async () => {
+    const tw = setup();
+    vi.stubGlobal("fetch", async () => new Response("<!doctype html><p>An app</p>", { headers: { "Content-Type": "text/html" } }));
+    expect(await tw.setRelay("app.example.com")).toBe("not-a-relay");
+    tw.destroy();
+  });
+
   it("with autoConnect off, stays disconnected until the app connects, even on focus", async () => {
     const tw = setup({ autoConnect: false });
     expect(tw.getState().status).toBe("disconnected");

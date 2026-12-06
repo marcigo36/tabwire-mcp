@@ -43,7 +43,10 @@ export interface Strings {
   copy: string;
   copied: string;
   forget: string;
+  /** Asked inside the dialog before forgetting, with `forget` as the button. */
+  forgetTitle: string;
   forgetConfirm: string;
+  cancel: string;
   // Outdated relay
   outdatedTitle: string;
   outdatedHelp: string;
@@ -86,11 +89,13 @@ export const defaultStrings: Strings = {
   statusInUse: "Your AI is using this app in another tab or browser.",
   useHere: "Use here",
   connectorLabel: "Add this address to your AI app as a connector.",
-  connectorHelp: "In Claude: Settings › Connectors › Add custom connector. In ChatGPT, Cursor, VS Code or another agent, add it as a remote MCP server.",
+  connectorHelp: "In Claude: Settings › Connectors › Add custom connector. In ChatGPT, VS Code or another agent, add it as a remote MCP server.",
   copy: "Copy",
   copied: "Copied",
   forget: "Forget this browser",
-  forgetConfirm: "Disconnect this browser from your relay? You'll need the passphrase to connect it again.",
+  forgetTitle: "Forget this browser?",
+  forgetConfirm: "AI apps can't use this app here until you connect this browser again with your passphrase.",
+  cancel: "Cancel",
   outdatedTitle: "This app needs a newer relay",
   outdatedHelp: "Next time you're at your computer, run:",
   noResult: "Done.",

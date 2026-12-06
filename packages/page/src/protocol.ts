@@ -147,9 +147,9 @@ export interface CallToolResult {
 }
 
 export interface CallingClient {
-  /** OAuth client id: stable per client registration. */
+  /** OAuth client id: the URL of the client's metadata document (CIMD). */
   id: string;
-  /** Display name from the client's registration. Self-asserted unless verified by CIMD. */
+  /** Display name from the client's metadata document: self-asserted, while the id's host is real. */
   name: string;
 }
 

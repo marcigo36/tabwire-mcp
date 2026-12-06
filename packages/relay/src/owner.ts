@@ -4,12 +4,6 @@ import type { Env } from "./env";
 
 const LOCKOUT_WINDOW_MS = 15 * 60_000;
 const MAX_FAILURES = 10;
-/**
- * New AI client registrations per day, for the whole relay. Registering needs no
- * passphrase and writes to KV, whose free plan allows 1,000 writes a day; the cap
- * keeps a stranger from using them up and blocking sign-ins and token refreshes.
- */
-const REGISTRATIONS_PER_DAY = 100;
 const ASSERTION_KEEP_MS = 61 * 60_000;
 
 export type PassphraseCheck =
@@ -35,7 +29,7 @@ export function passphraseRefusal(check: Exclude<PassphraseCheck, { ok: true }>)
 
 /**
  * The relay's single owner: checks the owner passphrase with a global lockout,
- * and keeps the daily count of client registrations. One instance, named "owner".
+ * and keeps client-assertion replay records. One instance, named "owner".
  */
 export class Owner extends DurableObject<Env> {
   private readonly sql: SqlStorage;
@@ -45,7 +39,6 @@ export class Owner extends DurableObject<Env> {
     this.sql = ctx.storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS failures (at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS registrations (day TEXT PRIMARY KEY, n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS assertions (key TEXT PRIMARY KEY, until INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS assertions_until ON assertions (until);
     `);
@@ -66,16 +59,6 @@ export class Owner extends DurableObject<Env> {
     // Kept as long as an assertion can live: the library allows an hour, plus a minute of clock skew.
     this.sql.exec("INSERT INTO assertions (key, until) VALUES (?, ?)", key, now + ASSERTION_KEEP_MS);
     return false;
-  }
-
-  /** Counts one client registration; false once today's are used up (UTC days). */
-  allowRegistration(): boolean {
-    const day = new Date().toISOString().slice(0, 10);
-    this.sql.exec("DELETE FROM registrations WHERE day <> ?", day);
-    const n = this.sql.exec<{ n: number }>("SELECT n FROM registrations WHERE day = ?", day).toArray()[0]?.n ?? 0;
-    if (n >= REGISTRATIONS_PER_DAY) return false;
-    this.sql.exec("INSERT INTO registrations (day, n) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1", day);
-    return true;
   }
 
   async checkPassphrase(input: string): Promise<PassphraseCheck> {

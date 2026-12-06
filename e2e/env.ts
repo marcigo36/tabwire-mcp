@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Ports apart from the dev servers (8787, 5173) and the other tests (8794–8799). */
+/** Ports apart from the dev servers (8787, 5173) and the other tests (8794, 8796, 8799). */
 export const RELAY = "http://localhost:8792";
 export const DEMO = "http://localhost:5179";
 export const APP = "tabwire-demo";

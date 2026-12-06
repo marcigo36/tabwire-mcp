@@ -1,7 +1,8 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import type { ToolSpec } from "@tabwire/page/protocol";
 import { afterEach, describe, expect, inject, it } from "vitest";
-import { authorize, connectPage, enroll, openConsent, registerClient, type CallMemory, type FakePage } from "./helpers";
+import { authorize, connectPage, enroll, openConsent, type CallMemory, type FakePage } from "./helpers";
+import { TEST_CLIENT_ID } from "./test-clients.mjs";
 
 const base = inject("relayUrl");
 const passphrase = inject("passphrase");
@@ -97,8 +98,8 @@ describe("authorizing an AI client", () => {
     expect(cursor.page.headers.get("content-security-policy")).toContain("form-action 'self' cursor:;");
   });
 
-  it("refuses redirect URIs of unknown clients", async () => {
-    const clientId = await registerClient(base, "auth-app", "https://evil.example/callback");
+  it("refuses redirect addresses the relay doesn't sign in to, even when the client lists them", async () => {
+    const clientId = TEST_CLIENT_ID;
     const url = new URL(`${base}/s/auth-app/authorize`);
     url.search = new URLSearchParams({
       response_type: "code",
@@ -128,7 +129,7 @@ describe("authorizing an AI client", () => {
   });
 
   it("doesn't redirect a malformed request to an address it wouldn't sign in to", async () => {
-    const clientId = await registerClient(base, "redirect-app", "https://phish.example/landing");
+    const clientId = TEST_CLIENT_ID;
     const url = new URL(`${base}/s/redirect-app/authorize`);
     url.search = new URLSearchParams({ response_type: "bogus", client_id: clientId, redirect_uri: "https://phish.example/landing", state: "s" }).toString();
     const res = await fetch(url, { redirect: "manual" });
@@ -139,6 +140,21 @@ describe("authorizing an AI client", () => {
   it("warns on the consent page that a link from someone else could connect their account", async () => {
     const { html } = await openConsent(base, "warn-app", "https://claude.ai/api/mcp/auth_callback");
     expect(html).toContain("A link from someone else could connect their account instead.");
+  });
+
+  it("shows a wrong passphrase on the consent form itself, ready to try again", async () => {
+    const { authUrl } = await openConsent(base, "retry-app");
+    const res = await fetch(authUrl, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ decision: "approve", passphrase: "not it" }).toString(),
+    });
+    expect(res.status).toBe(401);
+    const html = await res.text();
+    expect(html).toMatch(/<p id="error" class="bad" role="alert">That passphrase isn(&#39;|')t right\.<\/p>/);
+    expect(html).toContain('<form method="post">');
+    expect(html).toContain('aria-invalid="true"');
   });
 
   it("signs in Cursor through its app address, but no other app scheme", async () => {
@@ -592,13 +608,16 @@ describe("limits", () => {
     expect(await page.welcome).toMatchObject({ ok: false, reason: "too-large" });
   });
 
-  it("refuses client registrations larger than 16 KB before counting them", async () => {
-    const res = await fetch(`${base}/s/big-app/register`, {
+  it("has no client registration: AI apps identify themselves with a metadata document", async () => {
+    const metadata = (await (await fetch(`${base}/.well-known/oauth-authorization-server/s/reg-app`)).json()) as Record<string, unknown>;
+    expect(metadata.client_id_metadata_document_supported).toBe(true);
+    expect(metadata).not.toHaveProperty("registration_endpoint");
+    const res = await fetch(`${base}/s/reg-app/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ redirect_uris: ["http://127.0.0.1:33418/callback"], client_name: "x".repeat(20_000) }),
+      body: JSON.stringify({ redirect_uris: ["http://127.0.0.1:33418/callback"], client_name: "Someone" }),
     });
-    expect(res.status).toBe(413);
+    expect(res.status).toBe(404);
   });
 });
 

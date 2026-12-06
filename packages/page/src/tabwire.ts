@@ -295,6 +295,8 @@ export class Tabwire {
   private tabId = tabIdentity();
   /** The catalog sent with the last hello, to catch changes made before the welcome. */
   private catalogInHello = "";
+  /** The size of the catalog the relay refused as too large: a smaller one is tried again. */
+  private refusedCatalogSize = 0;
   /** Resources and prompts from an exposed MCP server. */
   private mcpSource: McpSource | undefined;
   /** Exposed MCP servers still reading their first lists: the hello waits for them. */
@@ -603,7 +605,8 @@ export class Tabwire {
 
     this.setState({
       ...this.state,
-      status: this.state.status === "unreachable" ? "unreachable" : "connecting",
+      // Still unreachable while retrying, unless this try is for a smaller catalog: the relay was fine.
+      status: this.state.status === "unreachable" && this.state.notice !== "too-large" ? "unreachable" : "connecting",
       relay,
       notice: this.stuckOpens >= STUCK_AFTER ? "stuck" : undefined,
     });
@@ -721,6 +724,9 @@ export class Tabwire {
       // Running calls go on: the relay offers them again on the next socket and gets the result then.
       if (this.stopped) return;
       if (event.code === CloseCode.Replaced) return this.lostToAnotherTab(true);
+      // A hello over the relay's 4 MB message limit. (A catalog update it can't store, after the
+      // welcome, reconnects below: the next hello gets the relay's exact answer.)
+      if (event.code === CloseCode.TooLarge && !this.welcomed) return this.refusedAsTooLarge(relay);
       // A rejected hello is handled with its welcome; without one (a socket that never said hello in time), try again.
       if ((event.code === CloseCode.Unauthorized && this.welcomed) || event.code === CloseCode.Forgotten) return;
       this.retryLater(this.state.status === "connected" ? "connecting" : "unreachable");
@@ -807,11 +813,7 @@ export class Tabwire {
           // The relay and this library disagree about the protocol. The enrollment is fine; keep it.
           this.stopped = true;
           if (message.reason === "bad-hello") console.error("[tabwire] the relay rejected this page's hello; update the relay and @tabwire/page");
-          if (message.reason === "too-large") {
-            // The app's own doing, not the relay's: updating the relay wouldn't help.
-            console.error("[tabwire] the relay can't store this page's tools, resources and prompts: together they're over 1 MB. Offer fewer.");
-            return this.setState({ status: "unreachable", relay, notice: "too-large" });
-          }
+          if (message.reason === "too-large") return this.refusedAsTooLarge(relay);
           this.setState({ status: "relay-outdated", relay });
         }
         return;
@@ -976,6 +978,25 @@ export class Tabwire {
     for (const [id, record] of this.calls) if (record.changedAt < cutoff) this.calls.delete(id);
   }
 
+  /**
+   * The relay can't keep the catalog this hello sent. The app's own doing, not the relay's: updating
+   * the relay wouldn't help, and the same catalog would be refused again. A smaller one is tried again.
+   */
+  private refusedAsTooLarge(relay: string): void {
+    console.error("[tabwire] the relay can't store this page's tools, resources and prompts: together they're over 1 MB. Offer fewer.");
+    this.stopped = true;
+    // The retry for a smaller catalog is automatic: it must not take the connection from a tab in use.
+    this.takingOver = false;
+    clearTimeout(this.reconnectTimer);
+    // Closed now, not when the relay's close arrives: that retry needs a new socket. Running calls go
+    // on, as after any lost socket: the relay asks for them again if a smaller catalog connects in time.
+    this.closeSocket(1000);
+    this.refusedCatalogSize = this.catalogInHello.length;
+    this.setState({ status: "unreachable", relay, notice: "too-large" });
+    // Trimmed while the refused catalog was on its way.
+    if (JSON.stringify(this.catalog()).length < this.refusedCatalogSize) this.scheduleCatalogUpdate();
+  }
+
   private retryLater(status: "connecting" | "unreachable"): void {
     // An attempt failed: a take-over asked for during it isn't carried to later, automatic ones.
     this.takingOver = false;
@@ -1039,6 +1060,9 @@ export class Tabwire {
     clearTimeout(this.toolsTimer);
     this.toolsTimer = setTimeout(() => {
       if (this.state.status === "connected") this.send({ type: "catalog", catalog: this.catalog() });
+      // Refused as too large: try again once the app offers less. (The relay measures the stored
+      // form, so the length is an estimate; a catalog that only grows is never sent again.)
+      else if (this.state.notice === "too-large" && JSON.stringify(this.catalog()).length < this.refusedCatalogSize) void this.connect();
     }, 50);
   }
 
@@ -1109,6 +1133,8 @@ export function normalizeRelay(input: string): string | undefined {
     const loopback = LOOPBACK_HOSTS.includes(url.hostname);
     if (bare && loopback) url = new URL(`http://${trimmed}`);
     if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) return undefined;
+    // Some browsers accept spaces in a host and percent-encode them; no real host has either.
+    if (/[%\s]/.test(url.hostname)) return undefined;
     return url.origin;
   } catch {
     return undefined;
@@ -1119,11 +1145,24 @@ async function fetchInfo(relay: string): Promise<RelayInfo | "unreachable" | "no
   try {
     // A relay address that swallows requests must not keep the dialog waiting for minutes.
     // (AbortSignal.timeout would be shorter, but iOS Safari has it only from 16.)
+    // The limit covers the reply's body too: a server can send headers and then stall.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
-    const res = await fetch(`${relay}/v1/info`, { cache: "no-store", signal: controller.signal }).finally(() => clearTimeout(timer));
-    if (!res.ok) return "not-a-relay";
-    const info: unknown = await res.json();
+    let info: unknown;
+    try {
+      const res = await fetch(`${relay}/v1/info`, { cache: "no-store", signal: controller.signal });
+      if (!res.ok) return "not-a-relay";
+      // Read first, so a stalled or dropped reply stays "unreachable"; then something that answered,
+      // but not with JSON, is a website, not a relay.
+      const text = await res.text();
+      try {
+        info = JSON.parse(text);
+      } catch {
+        return "not-a-relay";
+      }
+    } finally {
+      clearTimeout(timer);
+    }
     if (!isRecord(info) || info.name !== "tabwire-relay" || typeof info.relayVersion !== "number" || !Array.isArray(info.protocols)) {
       return "not-a-relay";
     }

@@ -15,7 +15,8 @@
   },
   // Migrations ship inside the package so re-deploys always apply them in order.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AppHub", "Owner"] }],
-  // The setup script replaces this id with the user's own namespace.
+  // The setup script replaces this id with the user's own namespace. test/relay-process.ts seeds the
+  // tests' client into it: keep the two in step.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
   "observability": { "enabled": false },
   "dev": { "port": 8787 }

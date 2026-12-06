@@ -48,14 +48,14 @@ export function tenantFor(origin: string, app: string): Tenant {
   const authServer = new OAuthAuthorizationServer<Env>({
     issuer,
     resources: [resource],
-    clientRegistrationEndpoint: `${issuer}/register`,
     // A day, not the default hour: each refresh writes to KV, and the free plan allows 1,000 writes
     // a day. Revocation stays immediate: every request checks the passphrase stamp (validateToken).
     accessTokenTTL: 24 * 3600,
     clientIdMetadataDocumentEnabled: true,
     scopesSupported: [SCOPE],
-    // Cursor signs in with cursor://… The library would refuse every app scheme; redirects.ts
-    // decides which ones are allowed (Cursor's exact address, and what the owner adds).
+    // Cursor signs in with cursor://… once it supports client metadata documents. The library would
+    // refuse every app scheme; redirects.ts decides which ones are allowed (Cursor's exact address,
+    // and what the owner adds).
     allowPrivateUseRedirectUris: true,
     // No cached copy of client metadata documents: storing one is a KV write anyone could trigger.
     clientIdMetadataDocumentFallback: false,
@@ -115,15 +115,17 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
     const target = redirectTarget(authRequest.redirectUri, env.ALLOWED_REDIRECT_URIS);
     if (!target) return redirectNotAllowed(authRequest.redirectUri);
 
-    if (request.method === "GET") {
+    const consentPage = async (error?: string, status = 200) => {
       const details = await oauth.describeConsent(authRequest);
       return htmlPage({
         title: `Allow ${details.clientName}?`,
-        body: consentBody(app, details, target),
+        body: consentBody(app, details, target, error),
+        status,
         // Allowing sends the browser on to the client; the policy must let that redirect through.
         formAction: formActionSource(authRequest.redirectUri),
       });
-    }
+    };
+    if (request.method === "GET") return consentPage();
 
     const form = await request.formData();
     const { redirectUri, state, issuer } = authRequest;
@@ -136,7 +138,10 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
     const check = typed.length > MAX_PASSPHRASE_CHARS ? ({ ok: false, reason: "wrong" } as const) : await ownerOf(env).checkPassphrase(typed);
     if (!check.ok) {
       const { message, status } = passphraseRefusal(check);
-      return messagePage("Not allowed", check.reason === "wrong" ? `${message} Go back and try again.` : message, status);
+      // No passphrase set: no answer on the form would help.
+      if (check.reason === "not-configured") return messagePage("Can't authorize", message, status);
+      // The same form again, with the reason next to the field, as in the enrollment window.
+      return consentPage(message, status);
     }
 
     const client = await oauth.lookupClient(authRequest.clientId);
@@ -150,7 +155,7 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
     });
     return Response.redirect(redirectTo, 302);
   } catch (error) {
-    // The library builds error redirects to any address the client registered; follow only the ones we'd sign in to.
+    // The library builds error redirects to any address the client lists; follow only the ones we'd sign in to.
     if (error instanceof AuthorizationError && error.redirectTo && redirectTarget(requestedRedirect, env.ALLOWED_REDIRECT_URIS)) {
       return Response.redirect(error.redirectTo, 302);
     }
@@ -164,20 +169,20 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
 function redirectNotAllowed(redirectUri: string): Response {
   return messagePage(
     "Client not allowed",
-    `This relay signs in Claude, ChatGPT, VS Code, Cursor and programs on this computer, but not ${hostOf(redirectUri)}. ` +
+    `This relay signs in Claude, ChatGPT, VS Code and programs on this computer, but not ${hostOf(redirectUri)}. ` +
       `The relay owner can allow it by adding its redirect address to ALLOWED_REDIRECT_URIS.`,
     403,
   );
 }
 
-function consentBody(app: string, details: ConsentDescription, target: RedirectTarget): string {
+function consentBody(app: string, details: ConsentDescription, target: RedirectTarget, error?: string): string {
   const who = details.clientDomain
     ? `<dd>${escapeHtml(details.clientName)} <span class="muted">(${escapeHtml(details.clientDomain)})</span></dd>`
     : `<dd>${escapeHtml(details.clientName)} <span class="muted">(name not verified)</span></dd>`;
   // A link to this page can come from someone else, for their own Claude or ChatGPT account.
   const warning =
     target.kind === "local"
-      ? "This sends access to a program on your computer. Continue only if you just started signing in from it, for example in Claude Code or Cursor."
+      ? "This sends access to a program on your computer. Continue only if you just started signing in from it, for example in Claude Code or Codex."
       : `Continue only if you just started adding ${escapeHtml(app)} in ${escapeHtml(target.name)} yourself. A link from someone else could connect their account instead.`;
   return `
 <div>
@@ -193,7 +198,8 @@ function consentBody(app: string, details: ConsentDescription, target: RedirectT
 <form method="post">
   <div class="field">
     <label for="passphrase">Owner passphrase</label>
-    <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" autofocus>
+    <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" required autofocus${error ? ' aria-invalid="true" aria-describedby="error"' : ""}>
+    ${error ? `<p id="error" class="bad" role="alert">${escapeHtml(error)}</p>` : ""}
   </div>
   <div class="actions">
     <button class="primary" name="decision" value="approve">Allow</button>

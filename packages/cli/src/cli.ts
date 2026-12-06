@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CONFIG_DIR, devPassphrase, forgetRelay, generatePassphrase, rememberRelay } from "./store.js";
 import { UserError, accent, ask, askSecret, bold, choose, confirm, cyan, detail, dim, fail, interactive, log, ok, step, title, warn } from "./ui.js";
-import { parseJsonOutput, spawnWrangler, stopProcess, wrangler, wranglerOk } from "./wrangler.js";
+import { parseJsonOutput, plain, spawnWrangler, stopProcess, wrangler, wranglerOk } from "./wrangler.js";
 
 const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 const RELAY_DIR = fileURLToPath(new URL("../relay/", import.meta.url));
@@ -347,6 +347,7 @@ async function dev(flags: Flags): Promise<void> {
   const passphrase = devPassphrase();
   const stateDir = join(CONFIG_DIR, "dev-state");
   mkdirSync(stateDir, { recursive: true });
+  // playwright.config.ts seeds the browser tests' client into this KV id: keep the two in step.
   const dir = workerDir({ name: "tabwire-relay-dev", kvId: "tabwire-relay-dev-oauth" });
   const envFile = join(dir, ".env");
   writeFileSync(envFile, `OWNER_PASSPHRASE=${passphrase}\n`, { mode: 0o600 });
@@ -365,7 +366,7 @@ async function dev(flags: Flags): Promise<void> {
   let ready = false;
   let early = "";
   const forward = (chunk: Buffer) => {
-    const text = chunk.toString();
+    const text = plain(chunk.toString());
     if (!ready) {
       early += text;
       return;
@@ -482,8 +483,18 @@ async function whoami(wanted: string | undefined): Promise<{ accounts: Account[]
   }
   if (parsed?.loggedIn === false) return undefined;
   if (parsed?.loggedIn) return { accounts: (parsed.accounts ?? []).map(({ id, name }) => ({ id, name })) };
+  const output = `${result.stdout}\n${result.stderr}`.trim();
+  // What Wrangler 4.171 prints for a token Cloudflare won't take: a malformed one fails its first check,
+  // a wrong or revoked one the account list (code 9109). With --account, an account token is trusted below.
+  const refused = output.includes("A request to the Cloudflare API (/user/tokens/verify) failed") || (!wanted && output.includes("Invalid access token [code: 9109]"));
+  if (process.env.CLOUDFLARE_API_TOKEN && refused) {
+    throw new UserError(
+      "Cloudflare didn't accept your CLOUDFLARE_API_TOKEN.",
+      `Check the token, or unset it to use your Wrangler login. An account API token also needs --account <account id> (or CLOUDFLARE_ACCOUNT_ID).\n\n${output}`,
+    );
+  }
   if (process.env.CLOUDFLARE_API_TOKEN && wanted) return { accounts: [] };
-  throw new UserError("Couldn't check your Cloudflare login.", `${result.stdout}\n${result.stderr}`.trim());
+  throw new UserError("Couldn't check your Cloudflare login.", output);
 }
 
 async function findNamespace(kvTitle: string, run: { accountId: string }): Promise<string | undefined> {
@@ -538,12 +549,22 @@ function isMissingWorker(output: string): boolean {
   return /Worker "[^"]*" not found|\[code: 10007\]|does not exist on your account/i.test(output);
 }
 
-function portIsFree(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const server = createServer();
-    server.once("error", () => resolve(false));
-    server.listen(port, () => server.close(() => resolve(true)));
-  });
+/**
+ * Each address is checked on its own: macOS lets a program bind the wildcard address while
+ * another holds 127.0.0.1 and ::1 (as Wrangler does), and a loopback address while another
+ * holds the wildcard (as Node servers do by default).
+ */
+async function portIsFree(port: number): Promise<boolean> {
+  for (const host of ["127.0.0.1", "::1", "0.0.0.0"]) {
+    const free = await new Promise<boolean>((resolve) => {
+      const server = createServer();
+      // An address this computer doesn't have (IPv6 turned off, or no ::1): nothing can hold the port there.
+      server.once("error", (error: NodeJS.ErrnoException) => resolve(error.code === "EADDRNOTAVAIL" || error.code === "EAFNOSUPPORT"));
+      server.listen(port, host, () => server.close(() => resolve(true)));
+    });
+    if (!free) return false;
+  }
+  return true;
 }
 
 async function waitForRelay(url: string): Promise<boolean> {

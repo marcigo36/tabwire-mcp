@@ -1,6 +1,6 @@
 # @tabwire/page
 
-Let any AI agent use your web app's tools. Your app registers tools, the user presses **Connect** once, and their AI can call them: Claude, ChatGPT, Cursor, VS Code, Claude Code or any other MCP client, on any device. Calls go through the user's own [Tabwire relay](../cli).
+Let any AI agent use your web app's tools. Your app registers tools, the user presses **Connect** once, and their AI can call them: Claude, ChatGPT, VS Code, Claude Code, Codex or another MCP client ([which ones](../../README.md#works-with)), on any device. Calls go through the user's own [Tabwire relay](../cli).
 
 No runtime dependencies. Works with any framework, and includes React hooks.
 
@@ -137,7 +137,7 @@ server.registerResource("recipe", new ResourceTemplate("recipe://{id}", { list: 
 const stop = await exposeMcpServer(tabwire, server);
 ```
 
-Tabwire connects to the server in memory and serves its **tools, resources, resource templates and prompts**, following its list changes. Calls still go through Tabwire: each runs at most once, `beforeAgentCall` sees it, and the time limit holds (`exposeMcpServer(tabwire, server, { timeoutMs })` sets it for the server's tools, reads and prompts). The relay lists resources from its cache, so when your resources change with your data, call `server.sendResourceListChanged()`, as MCP expects. Tool `_meta` (MCP Apps' UI link), `icons` and `execution` pass through. The server's handlers find Tabwire's call id under `_meta["io.tabwire/call-id"]` (`CALL_ID_META_KEY`). Completions, sampling, elicitation, logging and progress updates aren't carried.
+Tabwire connects to the server in memory and serves its **tools, resources, resource templates and prompts**, following its list changes. Calls still go through Tabwire: each runs at most once, `beforeAgentCall` sees it, and the time limit holds (`exposeMcpServer(tabwire, server, { timeoutMs })` sets it for the server's tools, reads and prompts). The relay lists resources from its cache, so when your resources change with your data, call `server.sendResourceListChanged()`, as MCP expects. Tool `_meta` (MCP Apps' UI link), `icons` and `execution` pass through. The server's handlers find Tabwire's call id under `_meta["io.tabwire/call-id"]` (`CALL_ID_META_KEY`). Completions, sampling, elicitation, logging and progress updates aren't carried. The MCP SDK and zod add about 125 KB (gzipped) to your bundle; without `exposeMcpServer`, the library needs neither.
 
 The MCP SDK is needed only for this entry point: install `@modelcontextprotocol/client` (and the server package you build with). `exposeMcpClient(tabwire, client)` does the same for a client already connected to a server elsewhere, over stdio or HTTP. Tabwire then owns the client: stopping closes it, and if its connection closes on its own, the server's tools and resources are withdrawn at once. To reconnect, connect a new client and call `exposeMcpClient` again. Tools registered with `registerTool` and an exposed server can live side by side; one MCP server per page.
 
@@ -162,10 +162,14 @@ const tabwire = new Tabwire({
 ## Connection state
 
 ```ts
-tabwire.subscribe(({ status }) => {
-  button.textContent = status === "connected" ? "AI connected" : status === "in-use-elsewhere" ? "AI in another tab" : "Connect AI";
-});
+import type { TabwireState } from "@tabwire/page";
+
+const label = ({ status }: TabwireState) => (status === "connected" ? "AI connected" : status === "in-use-elsewhere" ? "AI in another tab" : "Connect AI");
+button.textContent = label(tabwire.getState());
+tabwire.subscribe((state) => (button.textContent = label(state)));
 ```
+
+`subscribe` calls you on each change, not with the current state, so read `getState()` first.
 
 | `status` | Meaning |
 | --- | --- |
@@ -179,7 +183,7 @@ tabwire.subscribe(({ status }) => {
 | `relay-outdated` | The relay is older than this library needs. The dialog shows the update command, and checks again when it's opened. |
 | `disconnected` | Your app called `disconnect()`, or created the Tabwire with `autoConnect: false` in a connected browser and hasn't connected yet. `connect()` or `takeOver()` connects. |
 
-`notice` adds a detail for the dialog: `"stuck"` (a reload helps, an iOS Safari bug), `"rejected"` (the relay no longer knows this browser), `"popup-blocked"`, or `"too-large"` with `unreachable` (your tools, resources and prompts are over the 1 MB the relay keeps; nothing retries until they're fewer).
+`notice` adds a detail for the dialog: `"stuck"` (a reload helps, an iOS Safari bug), `"rejected"` (the relay no longer knows this browser), `"popup-blocked"`, or `"too-large"` with `unreachable` (your tools, resources and prompts are over the 1 MB the relay keeps; it connects again by itself when you remove some).
 
 `openConnectDialog()` opens the dialog, from a button or from your own code. The passphrase window it opens is a popup, which browsers allow only from a tap, so it opens from the dialog's own Connect button.
 

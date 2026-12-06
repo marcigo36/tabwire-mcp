@@ -8,7 +8,7 @@ The Cloudflare Worker between AI agents and your app tabs. You don't install thi
 - **`Owner`**, a single Durable Object that checks the owner passphrase and locks it after repeated wrong tries.
 - **MCP**, served with the official TypeScript SDK at `/s/<app>/mcp`, one connector per app.
 - **OAuth**, from `@cloudflare/workers-oauth-provider`, with one authorization server per app at `/s/<app>`. The sign-in page asks for the owner passphrase.
-- **KV**, for OAuth clients, grants and tokens.
+- **KV**, for OAuth grants and tokens. AI apps identify themselves with a client metadata document, which isn't stored.
 
 | Path | |
 | --- | --- |
@@ -16,7 +16,7 @@ The Cloudflare Worker between AI agents and your app tabs. You don't install thi
 | `GET /v1/page?app=<app>` | The tab's WebSocket |
 | `GET /enroll?app=<app>` | The passphrase window that connects a browser |
 | `/s/<app>/mcp` | The app's MCP endpoint |
-| `/s/<app>/authorize`, `/s/<app>/oauth/token`, `/s/<app>/register` | The app's OAuth endpoints |
+| `/s/<app>/authorize`, `/s/<app>/oauth/token` | The app's OAuth endpoints. AI apps identify themselves with a client metadata document; there's no client registration. |
 | `/.well-known/…` | OAuth discovery for each app |
 
 ## Settings

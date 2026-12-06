@@ -2,7 +2,7 @@
  * Where the relay may send an OAuth sign-in (spec: "Which clients can sign in").
  *
  * The owner types the passphrase on the relay's own page, so the danger is a
- * client registered by someone else that sends the token to their server. The
+ * client someone else runs that sends the token to their server. The
  * relay therefore signs in only known hosted clients, programs on the user's own
  * computer, and whatever the owner adds. Arbitrary custom URL schemes are not
  * allowed: some, such as `microsoft-edge:` or Android `intent:`, forward to any
@@ -54,7 +54,7 @@ export function redirectTarget(uri: string, extra: string | undefined): Redirect
 
   try {
     const u = new URL(uri);
-    // Loopback (RFC 8252): Claude Code, Codex, Gemini CLI, Cursor and other programs on this computer.
+    // Loopback (RFC 8252): Claude Code, Codex and other programs on this computer.
     if (u.protocol === "http:" && LOOPBACK_HOSTS.includes(u.hostname)) return { name: "a program on this computer", kind: "local" };
   } catch {
     // not a URL

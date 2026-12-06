@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { UserError } from "./ui.js";
 
 const require = createRequire(import.meta.url);
@@ -100,6 +101,11 @@ export function stopProcess(child: ChildProcess, force = false): void {
   else child.kill(force ? "SIGKILL" : "SIGINT");
 }
 
+/** Wrangler colours its errors even with NO_COLOR; the CLI shows them as plain text. */
+export function plain(text: string): string {
+  return stripVTControlCharacters(text);
+}
+
 /** Runs the Wrangler that ships with this package. */
 export function wrangler(args: string[], options: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
@@ -113,7 +119,7 @@ export function wrangler(args: string[], options: RunOptions = {}): Promise<RunR
     child.stdout?.on("data", (d) => (stdout += d));
     child.stderr?.on("data", (d) => (stderr += d));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout: plain(stdout), stderr: plain(stderr) }));
     if (child.stdin) child.stdin.end(options.input ?? "");
   });
 }

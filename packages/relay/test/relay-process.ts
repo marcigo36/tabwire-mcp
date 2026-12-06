@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { seedTestClients } from "./test-clients.mjs";
 
 export interface RunningRelay {
   url: string;
@@ -12,6 +13,8 @@ export async function startRelay(port: number, passphrase: string, stateDir: str
   const relayDir = resolve(import.meta.dirname, "..");
   const envFile = join(stateDir, `relay-${port}.env`);
   writeFileSync(envFile, `OWNER_PASSPHRASE=${passphrase}\nTAB_WAIT_SECONDS=10\n`);
+  // The KV namespace id in wrangler.jsonc.
+  seedTestClients(join(stateDir, "state"), "00000000000000000000000000000000");
 
   const child: ChildProcess = spawn(
     "npx",

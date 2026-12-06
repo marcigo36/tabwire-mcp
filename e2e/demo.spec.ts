@@ -83,7 +83,16 @@ test("forgetting the browser disconnects it, and the relay no longer accepts its
   const token = await page.evaluate((key) => localStorage.getItem(key), `tabwire:token:${APP}@${RELAY}`);
   expect(token).toBeTruthy();
 
-  page.once("dialog", (confirmation) => confirmation.accept());
+  // The dialog asks first, inside itself (confirm() would freeze the page and its AI calls); Cancel is a way back.
+  await dialog.getByRole("button", { name: "Forget this browser" }).click();
+  await expect(dialog.getByRole("heading", { name: "Forget this browser?" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog.getByRole("heading", { name: "Connected" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Forget this browser" })).toBeFocused();
+
+  // The footer link asks the question; the question's own button of the same name forgets.
+  await dialog.getByRole("button", { name: "Forget this browser" }).click();
   await dialog.getByRole("button", { name: "Forget this browser" }).click();
   await expect(dialog.getByRole("button", { name: "Connect this browser" })).toBeVisible();
   await page.reload();

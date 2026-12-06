@@ -61,6 +61,7 @@ const CSS = `
   button.icon:hover { background: var(--well); }
   button.link { padding: 6px 0; font-weight: 400; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; flex: none; }
   button.link:hover { color: var(--fg); }
+  .body > button.link { align-self: center; }
   button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }
   footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 28px; border-top: 1px solid var(--line); }
   footer span { font-size: 13px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -212,6 +213,8 @@ export class ConnectDialog {
   private readonly unsubscribe: () => void;
   private readonly stopFollowingSystem: () => void;
   private editingRelay = false;
+  /** "Forget this browser" was clicked: the dialog asks first (not confirm(), which freezes the page and its calls). */
+  private confirmingForget = false;
   private relayError: string | undefined;
   /** What the user typed, kept across re-renders. */
   private relayDraft: string | undefined;
@@ -231,6 +234,7 @@ export class ConnectDialog {
     this.dialog.replaceChildren(this.content, this.live);
     this.dialog.addEventListener("close", () => {
       this.editingRelay = false;
+      this.confirmingForget = false;
       this.relayError = undefined;
       this.relayDraft = undefined;
       this.shown = "";
@@ -262,16 +266,17 @@ export class ConnectDialog {
     if (!this.dialog.open) this.dialog.showModal();
     this.shownView = "";
     this.render(true);
-    // Opening the dialog is a good moment to look again: the relay may be back, updated, or the
-    // app's catalog trimmed since.
-    const { status } = this.tw.getState();
-    if (status === "unreachable" || status === "relay-outdated") void this.tw.connect();
+    // Opening the dialog is a good moment to look again: the relay may be back, or updated. (A catalog
+    // the relay refused as too large is tried again by itself once the app offers less.)
+    const { status, notice } = this.tw.getState();
+    if ((status === "unreachable" && notice !== "too-large") || status === "relay-outdated") void this.tw.connect();
   }
 
   private render(force = false): void {
     const s = this.tw.strings;
     const state = this.tw.getState();
-    const view = state.status === "needs-relay" || this.editingRelay ? "relay" : state.status;
+    if (state.status !== "connected") this.confirmingForget = false;
+    const view = state.status === "needs-relay" || this.editingRelay ? "relay" : this.confirmingForget ? "forget" : state.status;
     this.dialog.dataset.scheme = colorScheme(); // checked on every render: the app may have switched
     const shown = JSON.stringify([view, state.notice, state.relay, state.connector, this.relayError, this.submitting]);
     if (!force && shown === this.shown) return;
@@ -291,11 +296,18 @@ export class ConnectDialog {
     for (const control of this.content.querySelectorAll<HTMLElement>("button, input")) control.dataset.focus ??= control.textContent || control.id;
 
     const same = focused ? [...this.content.querySelectorAll<HTMLElement>("[data-focus]")].find((el) => el.dataset.focus === focused) : undefined;
-    if (view !== this.shownView || !same) {
-      if (view !== this.shownView) this.live.textContent = this.announcement(state);
+    // Back from the forget question: nothing changed to announce, and focus returns to the link that asked it.
+    const backFromForget = view === "connected" && this.shownView === "forget";
+    const link = backFromForget ? this.content.querySelector<HTMLElement>("footer button.link") : null;
+    if (link) {
       this.shownView = view;
-      // A new view (or the focused control is gone): the field, else the main button, else Close.
-      (body.querySelector<HTMLElement>("input") ?? body.querySelector<HTMLElement>("button.primary") ?? close).focus();
+      this.live.textContent = ""; // so asking again is announced again
+      link.focus();
+    } else if (view !== this.shownView || !same) {
+      if (view !== this.shownView) this.live.textContent = view === "forget" ? `${s.forgetTitle} ${s.forgetConfirm}` : this.announcement(state);
+      this.shownView = view;
+      // A new view (or the focused control is gone): the view's chosen control, the field, the main button, else Close.
+      (body.querySelector<HTMLElement>("[data-default]") ?? body.querySelector<HTMLElement>("input") ?? body.querySelector<HTMLElement>("button.primary") ?? close).focus();
     } else {
       same.focus();
     }
@@ -332,7 +344,8 @@ export class ConnectDialog {
     if (kind === "forget") {
       action = h("button", { type: "button", class: "link", textContent: s.forget });
       action.addEventListener("click", () => {
-        if (confirm(s.forgetConfirm)) this.tw.forgetBrowser();
+        this.confirmingForget = true;
+        this.render();
       });
     } else if (!this.tw.relayIsFixed) {
       // An app with its own relay doesn't let the user pick another.
@@ -353,6 +366,19 @@ export class ConnectDialog {
       button.addEventListener("click", onClick);
       return button;
     };
+    if (this.confirmingForget) {
+      const cancel = h("button", { type: "button", class: "link", textContent: s.cancel });
+      cancel.dataset.default = ""; // Enter shouldn't forget by accident
+      cancel.addEventListener("click", () => {
+        this.confirmingForget = false;
+        this.render();
+      });
+      const forget = primary(s.forget, () => {
+        this.confirmingForget = false;
+        this.tw.forgetBrowser();
+      });
+      return { title: s.forgetTitle, mark: "warn", lead: s.forgetConfirm, body: [forget, cancel] };
+    }
 
     switch (state.status) {
       case "needs-enrollment":

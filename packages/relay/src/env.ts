@@ -68,7 +68,6 @@ export interface HubStub {
 
 export interface OwnerStub {
   checkPassphrase(input: string): Promise<PassphraseCheck>;
-  allowRegistration(): Promise<boolean>;
   claimAssertion(key: string): Promise<boolean>;
 }
 
