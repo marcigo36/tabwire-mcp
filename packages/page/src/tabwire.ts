@@ -440,14 +440,21 @@ export class Tabwire {
   }
 
   /**
-   * Runs a tool directly, as the app itself, without the relay. For an
-   * app's own tests and debugging.
+   * Runs a tool directly, without the relay. For an app's own tests and
+   * debugging. With `asAgent`, `beforeAgentCall` runs first, as for a call from
+   * an AI, so you can test your guards. The arguments aren't checked against
+   * the tool's schema: the relay does that.
    */
-  async callTool(name: string, args: JsonObject = {}, client: CallingClient = { id: "local", name: "Local" }) {
+  async callTool(name: string, args: JsonObject = {}, options: { asAgent?: boolean; client?: CallingClient } = {}) {
     const tool = this.tools.get(name);
     if (!tool) return errorResult(`No tool named "${name}"`);
+    const context: ToolContext = { client: options.client ?? { id: "local", name: "Local" }, signal: new AbortController().signal, callId: crypto.randomUUID() };
+    if (options.asAgent) {
+      const refusal = await this.askBeforeCall({ kind: "tool", name, args, readOnly: tool.annotations?.readOnlyHint === true }, context, () => false);
+      if (refusal) return errorResult(refusal);
+    }
     try {
-      const value = await tool.execute(args, { client, signal: new AbortController().signal, callId: crypto.randomUUID() });
+      const value = await tool.execute(args, context);
       // The same shape the AI gets.
       return toCallToolResult(value, this.strings, { structured: tool.outputSchema !== undefined });
     } catch (error) {

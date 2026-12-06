@@ -143,3 +143,46 @@ test("one tab at a time: another tab waits, and takes over only when asked", asy
   await client.close();
 });
 
+
+test("the dialog is light or dark like the page, and like the system when the page leaves it open", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/"); // the demo's color-scheme is "light dark"
+  const open = async () => {
+    await page.getByRole("button", { name: "Connect AI" }).click();
+    return page.locator("tabwire-dialog dialog");
+  };
+  const close = () => page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+
+  await expect(await open()).toHaveAttribute("data-scheme", "light");
+  await close();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(await open()).toHaveAttribute("data-scheme", "dark");
+  await close();
+  // The app's own switch: a dark app on a light system, and the other way round.
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.evaluate(() => (document.documentElement.style.colorScheme = "dark"));
+  await expect(await open()).toHaveAttribute("data-scheme", "dark");
+  await close();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => (document.documentElement.style.colorScheme = "light"));
+  await expect(await open()).toHaveAttribute("data-scheme", "light");
+  await close();
+  // A page that says it with the meta tag instead.
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.evaluate(() => {
+    document.documentElement.style.colorScheme = "";
+    document.querySelector('link[rel="stylesheet"], style')?.remove(); // the demo's own "light dark"
+    document.head.append(Object.assign(document.createElement("meta"), { name: "color-scheme", content: "dark" }));
+  });
+  const dialog = await open();
+  await expect(dialog).toHaveAttribute("data-scheme", "dark");
+  // And the system switching while the dialog is open, with the page leaving it to the system.
+  await page.evaluate(() => document.querySelector('meta[name="color-scheme"]')?.remove());
+  // Two frames between switches: WebKit merges a switch and its undoing before the next frame into none.
+  const twoFrames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await twoFrames();
+  await expect(dialog).toHaveAttribute("data-scheme", "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(dialog).toHaveAttribute("data-scheme", "light");
+});

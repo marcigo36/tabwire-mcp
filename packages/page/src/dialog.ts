@@ -9,19 +9,19 @@ const CSS = `
     --fg: #17191F; --muted: #5E6472; --bg: #FFFFFF; --well: #F2F3F6; --line: #ECEDF1; --raised: #FFFFFF;
     --primary-bg: var(--accent); --primary-fg: #FFFFFF; --slot-off: #C4C8D2; --halo: color-mix(in srgb, var(--accent) 10%, var(--bg));
     --warn: #A15C00; --bad: #B3261E;
-    color-scheme: light dark; border: none; border-radius: calc(var(--r) * 5 / 3); padding: 0; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto;
+    color-scheme: light; border: none; border-radius: calc(var(--r) * 5 / 3); padding: 0; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto;
     color: var(--fg); background: var(--bg);
     box-shadow: 0 24px 64px rgba(23,25,31,.18), 0 2px 6px rgba(23,25,31,.08);
     font: 15px/1.5 var(--tabwire-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif); -webkit-font-smoothing: antialiased;
   }
-  @media (prefers-color-scheme: dark) {
-    dialog {
+  /* Set from the page's color-scheme or the system's: see colorScheme(). */
+  dialog[data-scheme="dark"] {
+      color-scheme: dark;
       --accent: var(--tabwire-accent, #8F98FF);
       --fg: #F4F5F8; --muted: #9BA1AE; --bg: #17191F; --well: #22252D; --line: rgba(255,255,255,.07); --raised: #2E323C;
       --primary-bg: #F4F5F8; --primary-fg: #17191F; --slot-off: #3A3E4A; --halo: color-mix(in srgb, var(--accent) 14%, var(--bg));
       --warn: #FFB35C; --bad: #FF8A80;
       outline: 1px solid rgba(255,255,255,.06); box-shadow: 0 32px 80px rgba(0,0,0,.5);
-    }
   }
   dialog::backdrop { background: rgba(23,25,31,.32); }
   .body { padding: 24px 28px 28px; display: flex; flex-direction: column; gap: 20px; }
@@ -160,6 +160,19 @@ function addressCode(text: string): HTMLElement {
   return code;
 }
 
+/**
+ * Dark or light: the page's own choice when its `color-scheme` names one (UI kits such as Chakra set
+ * it from their switch), otherwise the system's. `light dark` or none leaves it to the system.
+ */
+function colorScheme(): "light" | "dark" {
+  const schemes = (value: string | undefined) => (value ?? "").split(/\s+/).filter((word) => word === "light" || word === "dark");
+  let page = schemes(getComputedStyle(document.body).colorScheme);
+  // The meta tag changes how the page renders, but not the computed property, which stays "normal".
+  if (page.length === 0) page = schemes(document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content);
+  if (page.length === 1) return page[0] as "light" | "dark";
+  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 function hostOf(relay: string | undefined): string {
   if (!relay) return "";
   try {
@@ -197,6 +210,7 @@ export class ConnectDialog {
   private readonly content: HTMLDivElement;
   private readonly unmount: () => void;
   private readonly unsubscribe: () => void;
+  private readonly stopFollowingSystem: () => void;
   private editingRelay = false;
   private relayError: string | undefined;
   /** What the user typed, kept across re-renders. */
@@ -225,6 +239,12 @@ export class ConnectDialog {
     this.unsubscribe = tw.subscribe(() => {
       if (this.dialog.open) this.render();
     });
+    // The system switching while the dialog is open (dusk, say). On the next frame, so a UI kit that
+    // follows the system has updated the page's color-scheme first.
+    const system = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
+    const follow = () => requestAnimationFrame(() => (this.dialog.dataset.scheme = colorScheme()));
+    system?.addEventListener("change", follow);
+    this.stopFollowingSystem = () => system?.removeEventListener("change", follow);
   }
 
   private readonly announce = (message: string) => {
@@ -233,6 +253,7 @@ export class ConnectDialog {
 
   destroy(): void {
     this.unsubscribe();
+    this.stopFollowingSystem();
     this.unmount();
   }
 
@@ -251,6 +272,7 @@ export class ConnectDialog {
     const s = this.tw.strings;
     const state = this.tw.getState();
     const view = state.status === "needs-relay" || this.editingRelay ? "relay" : state.status;
+    this.dialog.dataset.scheme = colorScheme(); // checked on every render: the app may have switched
     const shown = JSON.stringify([view, state.notice, state.relay, state.connector, this.relayError, this.submitting]);
     if (!force && shown === this.shown) return;
     this.shown = shown;

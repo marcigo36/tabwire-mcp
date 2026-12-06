@@ -85,6 +85,33 @@ describe("Tabwire", () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]).toEqual({ type: "text", text: "The app reported an error: nope" });
   });
+
+  it("asks beforeAgentCall first when calling a tool as an AI would", async () => {
+    const asked: unknown[] = [];
+    const tw = new Tabwire({
+      app: "demo",
+      storage: sessionStorage,
+      autoConnect: false,
+      beforeAgentCall: ({ kind, name, args, readOnly, client }) => {
+        asked.push({ kind, name, args, readOnly, client: client.name });
+        if (!readOnly) throw new Error("Turn on AI edits first.");
+      },
+    });
+    let ran = 0;
+    tw.registerTool({ name: "write", description: "", execute: () => ++ran });
+    tw.registerTool({ name: "read", description: "", annotations: { readOnlyHint: true }, execute: () => "ok" });
+
+    expect(await tw.callTool("write")).toMatchObject({ content: [{ type: "text", text: "1" }] }); // no guard without asAgent
+    const refused = await tw.callTool("write", { x: 1 }, { asAgent: true });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("Turn on AI edits first.");
+    expect(ran).toBe(1);
+    expect((await tw.callTool("read", {}, { asAgent: true, client: { id: "c", name: "Claude" } })).content).toEqual([{ type: "text", text: "ok" }]);
+    expect(asked).toEqual([
+      { kind: "tool", name: "write", args: { x: 1 }, readOnly: false, client: "Local" },
+      { kind: "tool", name: "read", args: {}, readOnly: true, client: "Claude" },
+    ]);
+  });
 });
 
 /** A WebSocket the test drives by hand. */

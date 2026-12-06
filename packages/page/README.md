@@ -94,7 +94,7 @@ The `Args` type of `execute` isn't inferred from `inputSchema`: pass it yourself
 | a full MCP `CallToolResult` | that result, unchanged |
 | a thrown error | an error result: "The app reported an error: …" |
 
-`tabwire.callTool(name, args)` runs a tool directly, without the relay. It's handy in your own tests.
+`tabwire.callTool(name, args)` runs a tool directly, without the relay. It's handy in your own tests. With `{ asAgent: true }` your `beforeAgentCall` runs first, as for a call from an AI, so you can test your guards; a refusal comes back as an error result. The arguments aren't checked against `inputSchema` (the relay does that), and `client` sets who the call claims to come from (default `Local`).
 
 ## Instructions and resources
 
@@ -227,7 +227,16 @@ Tools registered after the page connects reach the relay a moment later. If they
 
 ## Look
 
-The dialog follows the system's light or dark mode. To bring it closer to your app, set any of three CSS variables in your own stylesheet:
+The dialog is light or dark like your page. It reads the page's [`color-scheme`](https://developer.mozilla.org/en-US/docs/Web/CSS/color-scheme) (the CSS property, or else the `<meta name="color-scheme">` tag) each time it opens: `dark` or `light` there wins, and with `light dark` or none it follows the system. Chakra, and MUI with CSS theme variables or `<CssBaseline enableColorScheme />`, already set it from their switch. If your app has a switch that doesn't, set it in both modes:
+
+```css
+:root { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; } /* your switch's selector */
+```
+
+That also gives your own scrollbars and form fields the right colours.
+
+To bring the dialog closer to your app, set any of three CSS variables in your own stylesheet:
 
 ```css
 tabwire-dialog {
@@ -237,7 +246,7 @@ tabwire-dialog {
 }
 ```
 
-In dark mode the main button is white, and the accent colours only the status mark and focus rings. A dark brand colour makes those rings hard to see there, so set a lighter accent inside your own `@media (prefers-color-scheme: dark)` rule. In light mode the main button has white text on the accent, so a pale accent won't work. The dialog doesn't load fonts, so `--tabwire-font` should name one your page already loads. These variables don't reach the passphrase window and the consent page: those belong to the relay, so the user can tell they're on it, not on your app.
+In dark mode the main button is white, and the accent colours only the status mark and focus rings. A dark brand colour makes those rings hard to see there, so set a lighter accent for dark mode: under your switch's selector (`:root[data-theme="dark"] tabwire-dialog { --tabwire-accent: #5eead4; }`), or inside `@media (prefers-color-scheme: dark)` if your app simply follows the system. In light mode the main button has white text on the accent, so a pale accent won't work. The dialog doesn't load fonts, so `--tabwire-font` should name one your page already loads. These variables don't reach the passphrase window and the consent page: those belong to the relay, so the user can tell they're on it, not on your app.
 
 ### Your own dialog
 
