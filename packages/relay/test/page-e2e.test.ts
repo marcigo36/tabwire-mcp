@@ -210,8 +210,10 @@ describe("@tabwire/page against the relay", () => {
       messages: [{ role: "user", content: { type: "text", text: `Summarize: ${notes.get(id) ?? ""}` } }],
     }));
 
-    const tw = new Tabwire({ app, title: "Notes", storage });
+    // Connected once the server's tools are in: a hello sent earlier would offer none yet.
+    const tw = new Tabwire({ app, title: "Notes", storage, autoConnect: false });
     const stop = await exposeMcpServer(tw, server);
+    void tw.connect();
     await waitFor(tw, "connected");
 
     const client = new Client({ name: "page-e2e", version: "0.0.0" });
@@ -255,11 +257,12 @@ describe("@tabwire/page against the relay", () => {
     storage.setItem("tabwire:relay", base);
     storage.setItem(`tabwire:token:${app}@${base}`, body.token!);
 
-    const tw = new Tabwire({ app, title: "Home server", storage });
+    const tw = new Tabwire({ app, title: "Home server", storage, autoConnect: false });
     const transport = new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("fixtures/home-server.mjs", import.meta.url))] });
     const home = new Client({ name: "bridge", version: "0.0.0" });
     await home.connect(transport);
     await exposeMcpClient(tw, home);
+    void tw.connect();
     await waitFor(tw, "connected");
 
     const client = new Client({ name: "page-e2e", version: "0.0.0" });
@@ -301,9 +304,10 @@ describe("@tabwire/page against the relay", () => {
       async (uri) => ({ contents: [{ uri: uri.href, text: "one" }] }),
     );
 
-    const tw = new Tabwire({ app, title: "Faithful", storage });
+    const tw = new Tabwire({ app, title: "Faithful", storage, autoConnect: false });
     tw.registerTool({ name: "ids", description: "Ids", outputSchema: { type: "array", items: { type: "string" } }, execute: () => ["a", "b"] });
     const stop = await exposeMcpServer(tw, server);
+    void tw.connect();
     await waitFor(tw, "connected");
     const client = new Client({ name: "page-e2e", version: "0.0.0" });
     const token = await authorize(base, app, passphrase);

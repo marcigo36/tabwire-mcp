@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { seedTestClients } from "./test-clients.mjs";
 
 export interface RunningRelay {
@@ -16,10 +17,13 @@ export async function startRelay(port: number, passphrase: string, stateDir: str
   // The KV namespace id in wrangler.jsonc.
   seedTestClients(join(stateDir, "state"), "00000000000000000000000000000000");
 
+  // Wrangler itself, not through npx, in a process group of its own: stopping it must stop its
+  // workerd too, or the old relay keeps the port and answers in the next one's place.
+  const wrangler = join(dirname(createRequire(import.meta.url).resolve("wrangler/package.json")), "wrangler-dist", "cli.js");
   const child: ChildProcess = spawn(
-    "npx",
-    ["wrangler", "dev", "--port", String(port), "--persist-to", join(stateDir, "state"), "--env-file", envFile, "--show-interactive-dev-session=false"],
-    { cwd: relayDir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NO_COLOR: "1" }, shell: process.platform === "win32" },
+    process.execPath,
+    [wrangler, "dev", "--port", String(port), "--persist-to", join(stateDir, "state"), "--env-file", envFile, "--show-interactive-dev-session=false"],
+    { cwd: relayDir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NO_COLOR: "1" }, detached: process.platform !== "win32" },
   );
   let log = "";
   child.stdout?.on("data", (d) => (log += d));
@@ -39,11 +43,23 @@ export async function startRelay(port: number, passphrase: string, stateDir: str
 
   return {
     url,
-    stop: () =>
-      new Promise<void>((done) => {
-        if (child.exitCode !== null) return done();
-        child.once("exit", () => done());
-        child.kill("SIGTERM");
-      }),
+    stop: async () => {
+      if (child.exitCode === null) {
+        const exited = new Promise((done) => child.once("exit", done));
+        if (process.platform === "win32") child.kill("SIGTERM");
+        else process.kill(-child.pid!, "SIGTERM");
+        await exited;
+      }
+      // Until the port is free: the next relay on it must be the one that answers.
+      for (const deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+        try {
+          await fetch(`${url}/v1/info`);
+        } catch {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      throw new Error(`the relay on port ${port} didn't stop`);
+    },
   };
 }
