@@ -10,8 +10,8 @@ import { DEMO, RELAY, TABWIRE_HOME } from "./e2e/env";
  */
 export default defineConfig({
   testDir: "e2e",
-  // Every test talks to the same app on the same relay, and calls go to the
-  // app's most recently active tab: one test at a time.
+  // Every test talks to the same app on the same relay, and only one tab holds
+  // an app's connection: one test at a time.
   workers: 1,
   fullyParallel: false,
   timeout: 60_000,
