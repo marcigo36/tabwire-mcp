@@ -409,6 +409,18 @@ describe("one tab at a time", () => {
     tw.destroy();
   });
 
+  it("keeps its token and retries when the relay has no passphrase set", async () => {
+    const tw = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    FakeSocket.instances[0]!.open();
+    FakeSocket.instances[0]!.closedByRelay(4503);
+    expect(tw.getState().status).toBe("unreachable");
+    expect(sessionStorage.getItem(`tabwire:token:demo@${relay}`)).toBe("token");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    tw.destroy();
+  });
+
   it("says a website that isn't a relay is not a relay, not unreachable", async () => {
     const tw = setup();
     vi.stubGlobal("fetch", async () => new Response("<!doctype html><p>An app</p>", { headers: { "Content-Type": "text/html" } }));

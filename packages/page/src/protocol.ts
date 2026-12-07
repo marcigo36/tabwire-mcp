@@ -284,6 +284,8 @@ export const CloseCode = {
   PassphraseChanged: 4403,
   ProtocolError: 4400,
   TooLarge: 4413,
+  /** The relay has no owner passphrase set (a deploy without the CLI). The page keeps its token and retries. */
+  NotConfigured: 4503,
 } as const;
 
 // ── Relay HTTP surface the page uses ─────────────────────────────────────────

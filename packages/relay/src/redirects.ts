@@ -1,5 +1,5 @@
 /**
- * Where the relay may send an OAuth sign-in (spec: "Which clients can sign in").
+ * Where the relay may send an OAuth sign-in (spec: "Which clients may sign in").
  *
  * The owner types the passphrase on the relay's own page, so the danger is a
  * client someone else runs that sends the token to their server. The

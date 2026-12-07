@@ -3,9 +3,9 @@
   <rect x="40" y="72" width="296" height="236" rx="18" fill="#FFFFFF" stroke="#D9D4CA" stroke-width="1.5"/>
   <text x="68" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" letter-spacing="1.5" fill="#5E6472">THE AGENT</text>
   <text x="68" y="152" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#17191F">Your AI</text>
-  <text x="68" y="190" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">Claude, ChatGPT, Cursor</text>
+  <text x="68" y="190" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">Claude, ChatGPT, Codex</text>
   <text x="68" y="218" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">VS Code, Claude Code</text>
-  <text x="68" y="246" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">Any MCP client</text>
+  <text x="68" y="246" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">Other MCP clients</text>
   <rect x="492" y="72" width="296" height="236" rx="18" fill="#FFFFFF" stroke="#4A55D4" stroke-width="2.5"/>
   <text x="520" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" letter-spacing="1.5" fill="#4A55D4">THE BRIDGE</text>
   <text x="520" y="152" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#17191F">Your relay</text>

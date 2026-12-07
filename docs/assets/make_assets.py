@@ -20,15 +20,6 @@ def mark(ink, slot, small=False):
             f'<rect x="21.5" y="29" width="5.5" height="12" rx="2.75" fill="{slot}"/>'
             f'<rect x="37" y="29" width="5.5" height="12" rx="2.75" fill="{slot}"/>')
 
-def banner(t):
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="Tabwire: let any AI agent use your web app">
-  <rect width="1280" height="320" rx="24" fill="{t['bg']}"/>
-  <g transform="translate(362 66) scale(2.6)">{mark(t['ink'], t['accent'])}</g>
-  <text x="556" y="196" font-family="{FONT}" font-size="104" font-weight="700" letter-spacing="-3" fill="{t['ink']}">tabwire</text>
-  <text x="640" y="266" text-anchor="middle" font-family="{FONT}" font-size="26" fill="{t['muted']}">Let any AI agent use your web app.</text>
-</svg>
-'''
-
 def icon(t):
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Tabwire">{mark(t['ink'], t['accent'])}</svg>
 '''
@@ -77,7 +68,7 @@ def diagram(t):
     s = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="How Tabwire works: your AI app talks MCP to your relay on Cloudflare, which forwards each tool call over a WebSocket to your app's open browser tab.">
   <rect width="{W}" height="{H}" rx="24" fill="{t['bg']}"/>
 '''
-    s += card(xs[0], y, cw, ch, t, "Your AI", ["Claude, ChatGPT, Cursor", "VS Code, Claude Code", "Any MCP client"], "THE AGENT")
+    s += card(xs[0], y, cw, ch, t, "Your AI", ["Claude, ChatGPT, Codex", "VS Code, Claude Code", "Other MCP clients"], "THE AGENT")
     s += card(xs[1], y, cw, ch, t, "Your relay", ["A Cloudflare Worker on", "your own free account", "One connector per app"], "THE BRIDGE", highlight=True)
     s += card(xs[2], y, cw, ch, t, "Your app's tab", ["Any web app with", "@tabwire/page", "Tools run with its own code"], "THE TOOLS")
     s += arrow(xs[0]+cw, xs[1], y+ch/2, t, "MCP", "HTTPS + OAuth")
@@ -91,6 +82,5 @@ def diagram(t):
 (out / "app-icon.svg").write_text(app_icon(themes["light"]))
 for name, t in themes.items():
     (out / f"icon-{name}.svg").write_text(icon(t))
-    (out / f"banner-{name}.svg").write_text(banner(t))
     (out / f"how-it-works-{name}.svg").write_text(diagram(t))
 print("ok")

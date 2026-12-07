@@ -23,6 +23,29 @@ const mcpStatus = async (base: string, app: string, token: string) =>
     })
   ).status;
 
+describe("a relay without its passphrase", () => {
+  it("turns browsers away for now, without forgetting them", { timeout: 120_000 }, async () => {
+    const app = "unset-app";
+    relay = await startRelay(PORT, "kept-passphrase", stateDir);
+    const { body } = await enroll(relay.url, app, "kept-passphrase");
+    await relay.stop();
+
+    // A deploy without the secret (by hand, not with the CLI).
+    relay = await startRelay(PORT, "", stateDir);
+    const turnedAway = connectPage(relay.url, app, body.token!);
+    expect(await turnedAway.closed).toBe(4503);
+    await relay.stop();
+
+    // With the secret back, the same browser connects as before.
+    relay = await startRelay(PORT, "kept-passphrase", stateDir);
+    const back = connectPage(relay.url, app, body.token!);
+    expect((await back.welcome).ok).toBe(true);
+    back.close();
+    await relay.stop();
+    relay = undefined;
+  });
+});
+
 describe("changing the passphrase", () => {
   it("locks out every browser and every AI connection", { timeout: 120_000 }, async () => {
     const app = "rotate-app";

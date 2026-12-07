@@ -1,12 +1,14 @@
 # @tabwire/page
 
-Let any AI agent use your web app's tools. Your app registers tools, the user presses **Connect** once, and their AI can call them: Claude, ChatGPT, VS Code, Claude Code, Codex or another MCP client ([which ones](../../README.md#works-with)), on any device. Calls go through the user's own [Tabwire relay](../cli).
+**Let any AI agent use your web app.** Your app registers tools, the user presses **Connect** once, and their AI can call them, on any device: Claude, ChatGPT, VS Code, Claude Code, Codex ([which ones](https://github.com/marcigo36/tabwire-mcp#works-with)). Calls go through the user's own [Tabwire relay](https://github.com/marcigo36/tabwire-mcp/tree/HEAD/packages/cli).
 
-No runtime dependencies. Works with any framework, and includes React hooks.
+No dependencies. Works with any framework, and includes React hooks.
 
 ```sh
 npm install @tabwire/page
 ```
+
+[Quick start](#quick-start) · [Writing good tools](#writing-good-tools) · [Options](#new-tabwireoptions) · [Tools](#tools) · [Instructions and resources](#instructions-and-resources) · [MCP servers](#already-have-an-mcp-server) · [Before each AI call](#before-each-ai-call) · [Connection state](#connection-state) · [Several tabs](#several-tabs) · [React](#react) · [Look](#look) · [Translating](#translating) · [Content Security Policy](#content-security-policy) · [Phones and tablets](#phones-and-tablets)
 
 ## Quick start
 
@@ -49,7 +51,7 @@ The AI reads your tool's name, description and schema, and nothing else. A few h
 | --- | --- | --- |
 | `app` | required | Your app's id: lowercase letters, digits and dashes. It becomes the connector address `/s/<app>/mcp`, so keep it stable. |
 | `instructions` | | Told to the AI when it connects: your data format, which tool to start with. See [Instructions and resources](#instructions-and-resources). |
-| `title` | `document.title` | The name the AI uses for your app, as in "Recipe Box isn't open". |
+| `title` | `document.title`, or else `app` | The name the AI uses for your app, as in "Recipe Box isn't open". |
 | `relay` | `"user"` | `"user"` asks the user for their relay address in the connect dialog. Pass an address to fix it, for example `"http://localhost:8787"` in development. |
 | `debug` | `false` | Logs connection events and every call, with arguments and results, to the console. |
 | `strings` | English | Replaces any text in the dialog. See [Translating](#translating). |
@@ -278,7 +280,7 @@ new Tabwire({
 });
 ```
 
-The keys and English defaults are in [`src/strings.ts`](src/strings.ts). `noResult`, `failed`, `refused` and `tooLarge` aren't shown to the user: they're sent to the AI as tool results, so there's usually no need to translate them.
+The keys and English defaults are in [`src/strings.ts`](https://github.com/marcigo36/tabwire-mcp/blob/HEAD/packages/page/src/strings.ts). `noResult`, `failed`, `refused` and `tooLarge` aren't shown to the user: they're sent to the AI as tool results, so there's usually no need to translate them.
 
 ## Content Security Policy
 
@@ -294,4 +296,11 @@ If your app sends `Cross-Origin-Opener-Policy`, use `same-origin-allow-popups`. 
 
 ## Phones and tablets
 
-iOS and iPadOS pause a tab soon after it leaves the screen. The library reconnects the moment the page is shown again, and the relay waits up to 90 seconds for it, so the usual flow is: ask your AI, switch to your app, and the call lands. The AI is asked to remind the user once per conversation.
+iOS and iPadOS pause a tab soon after it leaves the screen, and no web API can keep it running. So:
+
+- A call waits up to 90 seconds for the tab to come back, and the page reconnects the moment it's shown again. In practice: ask your AI, switch to your app, and the call lands.
+- The first time the AI uses your app's tools in a conversation, it's asked to tell the user to keep the app open on screen until it reports back.
+- If the tab doesn't come back in time, the AI is told the app isn't open, and asks the user to switch to it.
+- An AI app that gives up on a call sooner shows its own timeout message instead. Claude allows 300 seconds; clients built on the MCP SDK's defaults allow 60.
+
+On a computer, background tabs keep working.

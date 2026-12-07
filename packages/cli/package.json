@@ -4,6 +4,16 @@
   "description": "Deploy and manage your own Tabwire relay: the bridge between AI agents and your web apps",
   "type": "module",
   "license": "MIT",
+  "author": "Márton Dániel",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/marcigo36/tabwire-mcp.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/marcigo36/tabwire-mcp/tree/HEAD/packages/cli#readme",
+  "bugs": {
+    "url": "https://github.com/marcigo36/tabwire-mcp/issues"
+  },
   "bin": {
     "tabwire-relay": "dist/cli.js"
   },

@@ -1,6 +1,6 @@
 # tabwire-relay
 
-Your own relay between AI agents and your web apps, on your own Cloudflare account. One command sets it up; the relay itself is bundled in this package.
+**Your own [Tabwire](https://github.com/marcigo36/tabwire-mcp) relay, on your own Cloudflare account.** It lets AI agents use the web apps you connect to it. One command sets it up, and the relay itself is bundled in this package.
 
 ```sh
 npx tabwire-relay deploy

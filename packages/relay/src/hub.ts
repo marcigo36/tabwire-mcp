@@ -267,8 +267,10 @@ export class AppHub extends DurableObject<Env> {
     if (typeof hello.tabId !== "string" || !hello.tabId || hello.tabId.length > 100) return reject("bad-hello");
     const tabId = hello.tabId;
 
+    // Missing until the secret is set again: the page's token is fine, so it keeps it and retries.
+    if (!this.env.OWNER_PASSPHRASE) return ws.close(CloseCode.NotConfigured, "The relay has no owner passphrase set");
     // An app nobody enrolled has no tables, and gets none from a stranger's hello.
-    if (!this.env.OWNER_PASSPHRASE || !this.hasSchema()) return reject("bad-token");
+    if (!this.hasSchema()) return reject("bad-token");
     await this.forgetBrowsersOnNewPassphrase();
     const tokenHash = await enrollmentHash(this.env, hello.token);
     const browser = this.sql.exec<{ origin: string }>("SELECT origin FROM browsers WHERE token_hash = ?", tokenHash).toArray()[0];

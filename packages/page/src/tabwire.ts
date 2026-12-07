@@ -450,7 +450,7 @@ export class Tabwire {
   async callTool(name: string, args: JsonObject = {}, options: { asAgent?: boolean; client?: CallingClient } = {}) {
     const tool = this.tools.get(name);
     if (!tool) return errorResult(`No tool named "${name}"`);
-    const context: ToolContext = { client: options.client ?? { id: "local", name: "Local" }, signal: new AbortController().signal, callId: crypto.randomUUID() };
+    const context: ToolContext = { client: options.client ?? { id: "local", name: "Local" }, signal: new AbortController().signal, callId: randomId() };
     if (options.asAgent) {
       const refusal = await this.askBeforeCall({ kind: "tool", name, args, readOnly: tool.annotations?.readOnlyHint === true }, context, () => false);
       if (refusal) return errorResult(refusal);
@@ -1185,16 +1185,20 @@ function claimReload(): boolean {
 }
 
 /** A stable id for this tab, surviving reloads (sessionStorage is per tab). `renew` replaces it. */
+/** crypto.randomUUID() exists only in secure contexts: not on a dev server opened at http://192.168.x.x. */
+function randomId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+}
+
 function tabIdentity(renew = false): string {
-  const fresh = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
   try {
     const existing = renew ? null : sessionStorage.getItem("tabwire:tab");
     if (existing) return existing;
-    const id = fresh();
+    const id = randomId();
     sessionStorage.setItem("tabwire:tab", id);
     return id;
   } catch {
-    return fresh();
+    return randomId();
   }
 }
 

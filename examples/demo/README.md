@@ -5,7 +5,7 @@ A small party-sheet app: characters in `localStorage`, exposed to AI agents thro
 ```sh
 # from the repository root
 npm install && npm run build
-npx tabwire-relay dev        # or: npm run dev:relay
+npx tabwire-relay dev
 npm run dev:demo             # http://localhost:5173
 ```
 

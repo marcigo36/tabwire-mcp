@@ -1,6 +1,6 @@
 # Tabwire MCP design spec: let any AI agent see and edit any web app
 
-Dec 4, 2026 · @Marton · Final, ready for implementation
+Started Dec 4, 2026 by Márton Dániel · Implemented, and updated with each decision
 
 This file is the source of truth. Decisions made along the way are recorded where they apply, with their date.
 
@@ -135,9 +135,9 @@ connectButton.onclick = () => tw.openConnectDialog();
 - **Leaves approval to the AI client.** The library shows no prompts of its own before a call. Claude's connector settings already let the user set each tool to always allow, ask first, or blocked, and the tool's `annotations` (`readOnlyHint`, `destructiveHint`) inform those defaults. An app that wants its own prompt shows it in `beforeAgentCall` and raises the tool's `timeoutMs`; that's the app's choice, not the library's job (decided Dec 4).
 - **Cleans up after itself.** `tw.destroy()` closes the connection and removes the dialog, listeners and timers, for apps that create and drop instances (React remounts, hot reload).
 - **Translatable text.** All UI text sits in one table an app can translate, for example into Hungarian for Codex Magica.
-- **React hook.** It includes a React hook, `useTabwire`.
+- **React hooks.** It includes two: `useTabwire` for the state, `useTabwireTool` for a tool that lives with a component.
 
-**Exposing an MCP server as is** (decided Dec 4). An app that already has an MCP server, written with the official SDK for stdio or HTTP, hands it to `exposeMcpServer(tw, server)` from `@tabwire/page/mcp`. Tabwire connects an SDK client to it in memory, registers its tools as Tabwire tools, and serves its resources, resource templates and prompts, re-reading its lists when it says they changed. Calls keep Tabwire's guarantees: at most once, `beforeAgentCall`, the time limit; the server's handlers get the call id under `_meta["io.tabwire/call-id"]`. The SDK (about 117 KB gzipped) is a peer dependency of that entry point only, so `@tabwire/page` itself stays dependency-free. `exposeMcpClient(tw, client)` takes a client already connected elsewhere (over stdio or HTTP), which is what a future bridge for home MCP servers would use. Tabwire owns that client: stopping closes it, and when its connection closes on its own, everything it offered is withdrawn at once rather than left to fail. Reconnecting is the caller's job: a new client, and `exposeMcpClient` again.
+**Exposing an MCP server as is** (decided Dec 4). An app that already has an MCP server, written with the official SDK for stdio or HTTP, hands it to `exposeMcpServer(tw, server)` from `@tabwire/page/mcp`. Tabwire connects an SDK client to it in memory, registers its tools as Tabwire tools, and serves its resources, resource templates and prompts, re-reading its lists when it says they changed. Calls keep Tabwire's guarantees: at most once, `beforeAgentCall`, the time limit; the server's handlers get the call id under `_meta["io.tabwire/call-id"]`. The SDK (about 125 KB gzipped, with zod) is a peer dependency of that entry point only, so `@tabwire/page` itself stays dependency-free. `exposeMcpClient(tw, client)` takes a client already connected elsewhere (over stdio or HTTP), which is what a future bridge for home MCP servers would use. Tabwire owns that client: stopping closes it, and when its connection closes on its own, everything it offered is withdrawn at once rather than left to fail. Reconnecting is the caller's job: a new client, and `exposeMcpClient` again.
 
 **Writing tools**
 
@@ -175,10 +175,10 @@ The page opens one WebSocket to `wss://<relay>/v1/page?app=<app>` and exchanges 
 | Message | Direction | Contents |
 | --- | --- | --- |
 | `hello` | Page to relay | Protocol version, app id, enrollment token, catalog (tools, resources, resource templates and prompts), page title, tab id, and whether to take the connection over |
-| `welcome` | Relay to page | Relay version, and whether this tab got the connection; if not, why (`bad-token`, `in-use`, …) |
+| `welcome` | Relay to page | Relay version, and whether this tab got the connection; if not, why (`bad-token`, `in-use`, …). A relay deployed without its passphrase sends none and closes with 4503 instead: the page keeps its token and retries (decided Dec 7) |
 | `catalog` | Page to relay | The new catalog after a change |
 | `call` | Relay to page | An offer, not an order: call id, MCP method (`tools/call`, `resources/read` or `prompts/get`) and its params, which client is calling, and its timeout |
-| `ack` | Page to relay | Call id and what the page knows of it: `new`, `running` or `refused` |
+| `ack` | Page to relay | Call id and what the page knows of it: `new`, `running`, `refused` or `unknown` |
 | `run` | Relay to page | Call id: go ahead. Sent at most once per id |
 | `result` | Page to relay | Call id and the MCP result (a `CallToolResult` for tools), or for a read an error code and message |
 | `cancel` | Relay to page | Call id: don't start it, or stop it |
@@ -297,7 +297,7 @@ A relay is one Worker with two Durable Object classes (`AppHub`, one per app, an
 
 1. It logs in to Cloudflare through Wrangler if needed, opening the browser. A free account is enough.
 2. On the first run only, it asks for the owner passphrase (at least 10 characters), or generates one when the user presses Enter: four groups of four letters and digits, easy to type on an iPad. Without a terminal it reads `TABWIRE_PASSPHRASE` or generates one. (`passphrase` without a terminal requires `TABWIRE_PASSPHRASE`: generating one there would sign everyone out with the only copy in a log.)
-3. It checks that a Worker of that name, if any, is a Tabwire relay, then finds the KV namespace `<name>-oauth` by title (asking before using one it didn't create), or creates it.
+3. It checks that a Worker of that name, if any, is a Tabwire relay, then finds the KV namespace `<name>-oauth` by title (asking first, or warning without a terminal, when one of that title exists without a relay), or creates it.
 4. It deploys the relay bundled inside the CLI package (one minified file, uploaded without rebundling), with the passphrase as a secret in the same upload. A generated passphrase is printed the moment the upload succeeds, and also when the deploy fails or is stopped after the relay already has it, so it's never lost.
 5. It waits until `/v1/info` answers, then prints the relay address and the next steps.
 
@@ -363,15 +363,15 @@ These notes are for whoever implements the spec, so the first commits land in th
 **Repository layout:** one npm workspace.
 
 - `packages/page`: `@tabwire/page`
-- `packages/relay`: `@tabwire/relay`, the Worker and its Durable Object
+- `packages/relay`: `@tabwire/relay`, the Worker and its two Durable Objects
 - `packages/cli`: `tabwire-relay`, the setup script. Its build bundles the relay into `relay/worker.js`, so `npx` needs nothing else.
 - `examples/demo`: a plain HTML page with four tools of its own, used by the tests and the tutorial
-- `docs`: this spec and the tutorial
+- `docs`: this spec, and the README's images (`assets/`)
 
 **What the relay stores**
 
 - KV: OAuth grants and tokens, managed by workers-oauth-provider. Client metadata documents aren't stored.
-- Durable Object SQLite: the cached tool list, the page title, and the keyed hashes and origins of enrollments (`AppHub`); failed passphrase attempts (`Owner`). Calls in progress live only in memory.
+- Durable Object SQLite: the cached tool list, the page title, and the keyed hashes and origins of enrollments (`AppHub`); failed passphrase attempts and client-assertion replay records (`Owner`). Calls in progress live only in memory.
 - A Worker secret (`OWNER_PASSPHRASE`): the owner passphrase.
 - Nothing else. Tool arguments and results are never stored.
 
@@ -410,11 +410,10 @@ There are no dates yet. Each milestone starts when the previous gate passes.
 
 - [x] iPad Safari: a page off screen is frozen (Dec 4 test, and [Safari-ai-agent #21](https://github.com/SearchingFool/Safari-ai-agent/pull/21)), but switching back within the 90 s wait completes the call (Dec 4: the page was off, Claude edited a character's notes after the user switched back). Whether Split View keeps an unfocused page running is untested.
 - [ ] Can Claude's iPad app open a URL-mode elicitation ("Open Codex Magica"), so a call reaches a frozen page without the user switching by hand? Claude supports elicitation on paid plans ([changelog](https://claude.com/changelog/mcp-elicitation)); the iPad app is unconfirmed.
-- [ ] Does Claude Code complete the OAuth sign-in against an `http://localhost` relay? The OAuth library accepts loopback `http` issuers, so this is checked at the M1 gate.
 - [ ] Do Claude's clients follow an issuer with a path (`/s/<app>`) to its RFC 8414 metadata? The MCP spec requires it, and the M1 and M2 gates check it.
 - [x] The setup script finds the Worker by name (`wrangler secret list --name`) and the KV namespace by title (`<name>-oauth`). Tested on Cloudflare Dec 4: first deploy, re-deploy, passphrase change, remove.
 - [ ] Would other apps add Tabwire as an opt-in, and would any host a relay for their users?
-- [ ] Are the @tabwire npm scope, the tabwire-mcp GitHub name and a domain such as tabwire.dev all free, and is the name clear as a trademark?
+- [ ] Names. The repository is `marcigo36/tabwire-mcp` (decided Dec 7). `@tabwire/page` and `tabwire-relay` were unclaimed on npm on Dec 7, but the `tabwire` npm organization must be created before the first publish. A domain such as tabwire.dev and a trademark check are still open.
 
 **Ideas set aside**
 
