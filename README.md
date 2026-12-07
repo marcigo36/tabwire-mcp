@@ -22,9 +22,6 @@ Claude · ChatGPT · VS Code · Claude Code · Codex
 
 </div>
 
-> [!NOTE]
-> **Pre-release.** The packages aren't on npm yet. Everything below works from this repository today.
-
 - **Your code does the work.** No scraping, no clicking through the page. You write the tools, and they run in your app, with your validation and your save path.
 - **Any agent, any device.** Each app becomes a standard MCP server with standard OAuth sign-in. Add it once to the AI app you use, and it works wherever that AI app runs, phones included.
 - **Nobody in the middle.** Each user runs a small relay on their own free Cloudflare account, set up with one command. There's no Tabwire server, and the relay stores none of your app's data.
