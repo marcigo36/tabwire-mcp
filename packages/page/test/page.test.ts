@@ -899,6 +899,20 @@ describe("one tab at a time", () => {
     tw.destroy();
   });
 
+  it("links users without a relay to the setup guide, or to the app's own page", () => {
+    const guideLink = (options: Partial<ConstructorParameters<typeof Tabwire>[0]>) => {
+      sessionStorage.removeItem("tabwire:relay");
+      const tw = setup({ relay: "user", autoConnect: false, ...options });
+      tw.openConnectDialog();
+      const link = document.querySelector("tabwire-dialog")!.shadowRoot!.querySelector("a");
+      tw.destroy();
+      return link && { href: link.href, text: link.textContent, target: link.target };
+    };
+    expect(guideLink({})).toEqual({ href: "https://github.com/marcigo36/tabwire-mcp/blob/HEAD/docs/setup.md", text: defaultStrings.relaySetup, target: "_blank" });
+    expect(guideLink({ setupGuide: "https://recipes.example.com/help/ai" })?.href).toBe("https://recipes.example.com/help/ai");
+    expect(guideLink({ setupGuide: false })).toBeNull();
+  });
+
   it("offers another relay only when the user chose it", () => {
     const dialogText = (tw: Tabwire) => {
       tw.openConnectDialog();

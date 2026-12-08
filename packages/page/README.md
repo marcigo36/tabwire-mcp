@@ -31,7 +31,7 @@ tabwire.registerTool({
 document.querySelector("#connect")?.addEventListener("click", () => tabwire.openConnectDialog());
 ```
 
-The connect dialog does the rest. It asks for the relay address, connects this browser with the owner passphrase, and shows the MCP address the user adds to their AI app.
+The connect dialog does the rest. It asks for the user's relay address, connects this browser with their owner passphrase, and shows the MCP address they add to their AI app. Users without a relay yet follow its link to the [setup guide](https://github.com/marcigo36/tabwire-mcp/blob/HEAD/docs/setup.md), which takes them through it all.
 
 ## Writing good tools
 
@@ -53,6 +53,7 @@ The AI reads your tool's name, description and schema, and nothing else. A few h
 | `instructions` | | Told to the AI when it connects: your data format, which tool to start with. See [Instructions and resources](#instructions-and-resources). |
 | `title` | `document.title`, or else `app` | The name the AI uses for your app, as in "Recipe Box isn't open". |
 | `relay` | `"user"` | `"user"` asks the user for their relay address in the connect dialog. Pass an address to fix it, for example `"http://localhost:8787"` in development. |
+| `setupGuide` | the [setup guide](https://github.com/marcigo36/tabwire-mcp/blob/HEAD/docs/setup.md) | Where the dialog's "No relay yet?" link goes. Pass your own help page, or `false` to hide it. |
 | `debug` | `false` | Logs connection events and every call, with arguments and results, to the console. |
 | `strings` | English | Replaces any text in the dialog. See [Translating](#translating). |
 | `storage` | `localStorage` | Where the relay address and this browser's token are kept. |

@@ -32,7 +32,7 @@ Three choices keep the code small:
 - Storing or syncing app data, and clicking or reading the DOM.
 - UI inside the chat through MCP Apps, planned for v2.
 - A relay picker page that shares the relay address across apps. In v1, users paste it once per app and browser.
-- Provider-hosted relays. They wait for the first app provider who asks, and the design leaves room for them.
+- Provider-hosted relays. They wait for the first app provider who asks, and the design leaves room for them (Dec 7: deferred again, and listed under What's next in the README).
 
 ## Users and scenarios
 
@@ -126,12 +126,12 @@ connectButton.onclick = () => tw.openConnectDialog();
 
 **What `@tabwire/page` does**
 
-- **Finds the relay.** With `relay: "user"`, the first Connect asks the user to paste their relay address, and the page remembers it in localStorage.
+- **Finds the relay.** With `relay: "user"`, the first Connect asks the user to paste their relay address, and the page remembers it in localStorage. Below the field, "No relay yet?" links to the setup guide, `docs/setup.md`, or to the app's own page with `setupGuide` (`false` hides it). Decided Dec 7, from the release review: a user without a relay otherwise hit a dead end in the dialog.
 - **Checks the relay version.** Each release states the minimum relay version it needs. If the relay reports an older version, the dialog says: "This app needs a newer relay. Next time you're at your computer, run `npx tabwire-relay@latest deploy`", with a copy button.
 - **Enrolls the browser once.** The first Connect opens the relay's enroll page in a popup. The enrollment token it returns stays in localStorage, so reloads and new tabs connect without asking again.
 - **Holds one WebSocket to the relay, in one tab at a time.** The app's connection belongs to one tab; calls go only there. A tab that connects on its own (on load, after a reload or a dropped socket) gets it only if it already holds it or no tab is connected. Otherwise its status is `in-use-elsewhere`, and the dialog offers **Use here**, which calls `tw.takeOver()`. Taking over is always deliberate: the other tab stays disconnected until someone takes it back, so two tabs never fight over the connection. An app that wants the connection to follow the user can call `takeOver()` itself, for example on focus or when an edit starts (decided Dec 4: predictable beats seamless). An app with its own one-tab rule starts with `autoConnect: false`, calls `takeOver()` in the tab its rule picks and `disconnect()` in the others. With `autoConnect: false` a tab stays `disconnected` until the app connects it, even when it gains focus. A `takeOver()` before the browser is enrolled only updates the status; the tab where the user then enrolls takes the connection (review, Dec 6).
 - **Tells the app before every AI call.** `beforeAgentCall({ kind, name, args, client, readOnly, signal, callId })` runs before each call, ahead of the tool; `kind` is `tool`, `resource` (the page's own or an exposed MCP server's) or `prompt`. The app can show that an AI is working, close an open editor, or ask the user. Throwing refuses the call: the tool doesn't run and the agent gets the message, so it can tell the user what would help. `readOnly` is true for tools marked `readOnlyHint` and for every read. Its time counts against the call's timeout. There's no separate "agent is working" flag; an app that wants an indicator keeps it from this hook (decided Dec 4).
-- **Shows the connect dialog.** It shows the app's connector address to add in Claude, whether the relay is reachable, and a Forget this browser button, which asks inside the dialog first (test report, Dec 6: `confirm()` froze the page and stalled AI calls for as long as it was open). It's light or dark like the page: the page's `color-scheme` (the property, or else the meta tag) when it names one (UI kits set it from their switch), otherwise the system's, which it also follows while open (decided Dec 6, from Codex Magica, which defaults to dark). Three CSS variables bring it closer to the app: `--tabwire-accent`, `--tabwire-font`, `--tabwire-radius`. An app that wants its own dialog builds it on the same public calls (`setRelay`, `startEnrollment`, `takeOver`, `connect`, `forgetBrowser`) and never opens the built-in one (decided Dec 6: a few tokens plus a headless path, the way Stripe, Clerk and RainbowKit do it; no `::part()`, which would freeze the dialog's insides). The relay's own pages don't take the app's styling, so the user can tell when they're on the relay.
+- **Shows the connect dialog.** Its first step says what connecting does before it asks for anything, and its Connected view says the AI can use the app while it's open in a tab (decided Dec 7, from a first-time-user review). It shows the app's connector address to add in Claude, whether the relay is reachable, and a Forget this browser button, which asks inside the dialog first (test report, Dec 6: `confirm()` froze the page and stalled AI calls for as long as it was open). It's light or dark like the page: the page's `color-scheme` (the property, or else the meta tag) when it names one (UI kits set it from their switch), otherwise the system's, which it also follows while open (decided Dec 6, from Codex Magica, which defaults to dark). Three CSS variables bring it closer to the app: `--tabwire-accent`, `--tabwire-font`, `--tabwire-radius`. An app that wants its own dialog builds it on the same public calls (`setRelay`, `startEnrollment`, `takeOver`, `connect`, `forgetBrowser`) and never opens the built-in one (decided Dec 6: a few tokens plus a headless path, the way Stripe, Clerk and RainbowKit do it; no `::part()`, which would freeze the dialog's insides). The relay's own pages don't take the app's styling, so the user can tell when they're on the relay.
 - **Leaves approval to the AI client.** The library shows no prompts of its own before a call. Claude's connector settings already let the user set each tool to always allow, ask first, or blocked, and the tool's `annotations` (`readOnlyHint`, `destructiveHint`) inform those defaults. An app that wants its own prompt shows it in `beforeAgentCall` and raises the tool's `timeoutMs`; that's the app's choice, not the library's job (decided Dec 4).
 - **Cleans up after itself.** `tw.destroy()` closes the connection and removes the dialog, listeners and timers, for apps that create and drop instances (React remounts, hot reload).
 - **Translatable text.** All UI text sits in one table an app can translate, for example into Hungarian for Codex Magica.
@@ -365,8 +365,8 @@ These notes are for whoever implements the spec, so the first commits land in th
 - `packages/page`: `@tabwire/page`
 - `packages/relay`: `@tabwire/relay`, the Worker and its two Durable Objects
 - `packages/cli`: `tabwire-relay`, the setup script. Its build bundles the relay into `relay/worker.js`, so `npx` needs nothing else.
-- `examples/demo`: a plain HTML page with four tools of its own, used by the tests and the tutorial
-- `docs`: this spec, and the README's images (`assets/`)
+- `examples/demo`: a plain HTML page with four tools of its own, used by the tests and as a working example
+- `docs`: this spec, the setup guide for users (`setup.md`), and the images (`assets/`)
 
 **What the relay stores**
 
@@ -390,7 +390,7 @@ Validate the idea on tab-mcp first, without writing any code. Then build the cor
 | M0 · Validate | Try the tab-mcp demos with Claude on iPad. No code written. | An iPad edit works through tab-mcp |
 | M1 · Local core | Page library and relay under `wrangler dev` | Claude Code edits a character end to end |
 | M2 · Own relay | Setup script, OAuth, enrollment, passphrase change | An iPad edit lands in Codex Magica |
-| M3 · Release | npm packages, tutorial | A friend sets up a relay from the tutorial alone |
+| M3 · Release | npm packages, tutorial (`docs/setup.md`, Dec 7) | A friend sets up a relay from the tutorial alone |
 | First after release | Codex Magica adds `@tabwire/page` from npm, like any other package (decided Dec 4) | Codex Magica works with the published package |
 | After release (v2) | Provider-hosted relays · relay picker · MCP Apps view in chat · userscript for other sites | — |
 

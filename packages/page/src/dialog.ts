@@ -61,6 +61,9 @@ const CSS = `
   button.icon:hover { background: var(--well); }
   button.link { padding: 6px 0; font-weight: 400; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; flex: none; }
   button.link:hover { color: var(--fg); }
+  a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+  a:hover { color: var(--fg); }
+  a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
   .body > button.link { align-self: center; }
   button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }
   footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 28px; border-top: 1px solid var(--line); }
@@ -431,6 +434,7 @@ export class ConnectDialog {
               h("div", { class: "well" }, addressCode(connector), copyButton(this.tw, connector, this.announce)),
               h("p", { class: "small", textContent: s.connectorHelp }),
             ),
+            h("p", { class: "small", textContent: s.connectedNote }),
           ],
           footer: "forget",
         };
@@ -449,7 +453,10 @@ export class ConnectDialog {
     const save = h("button", { type: "submit", class: "primary", textContent: s.relaySave });
     if (this.submitting) save.setAttribute("aria-disabled", "true");
     const error = this.relayError ? h("p", { class: "bad", textContent: this.relayError, role: "alert" }) : null;
-    const field = h("div", { class: "stack" }, h("label", { htmlFor: "relay", textContent: s.relayLabel }), input, error, h("p", { class: "small", textContent: s.relayHelp }));
+    const guide = this.tw.setupGuide;
+    const setup = guide ? h("a", { href: guide, target: "_blank", rel: "noopener", textContent: s.relaySetup }) : null;
+    const help = h("p", { class: "small" }, s.relayHelp, setup && " ", setup);
+    const field = h("div", { class: "stack" }, h("label", { htmlFor: "relay", textContent: s.relayLabel }), input, error, help);
     const form = h("form", {}, field, save);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();

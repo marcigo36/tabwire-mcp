@@ -65,15 +65,15 @@ def diagram(t):
     W, H = 1280, 400
     cw, ch, y = 296, 236, 72
     xs = [40, 492, 944]
-    s = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="How Tabwire works: your AI app talks MCP to your relay on Cloudflare, which forwards each tool call over a WebSocket to your app's open browser tab.">
+    s = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="How Tabwire works: the user's AI app talks MCP to their relay on Cloudflare, which forwards each tool call over a WebSocket to your app's open browser tab.">
   <rect width="{W}" height="{H}" rx="24" fill="{t['bg']}"/>
 '''
-    s += card(xs[0], y, cw, ch, t, "Your AI", ["Claude, ChatGPT, Codex", "VS Code, Claude Code", "Other MCP clients"], "THE AGENT")
-    s += card(xs[1], y, cw, ch, t, "Your relay", ["A Cloudflare Worker on", "your own free account", "One connector per app"], "THE BRIDGE", highlight=True)
+    s += card(xs[0], y, cw, ch, t, "Their AI", ["Claude, ChatGPT, Codex", "VS Code, Claude Code", "Other MCP clients"], "THE AGENT")
+    s += card(xs[1], y, cw, ch, t, "Their relay", ["A Cloudflare Worker on", "their own free account", "One connector per app"], "THE BRIDGE", highlight=True)
     s += card(xs[2], y, cw, ch, t, "Your app's tab", ["Any web app with", "@tabwire/page", "Tools run with its own code"], "THE TOOLS")
     s += arrow(xs[0]+cw, xs[1], y+ch/2, t, "MCP", "HTTPS + OAuth")
-    s += arrow(xs[1]+cw, xs[2], y+ch/2, t, "WebSocket", "your browsers only")
-    s += f'''  <text x="{W/2}" y="{H-36}" text-anchor="middle" font-family="{FONT}" font-size="16" fill="{t['muted']}">Calls pass straight through. The relay runs on your own account and never stores your app's data.</text>
+    s += arrow(xs[1]+cw, xs[2], y+ch/2, t, "WebSocket", "their browsers only")
+    s += f'''  <text x="{W/2}" y="{H-36}" text-anchor="middle" font-family="{FONT}" font-size="16" fill="{t['muted']}">Calls pass straight through. The relay runs on the user's own account and never stores your app's data.</text>
 </svg>
 '''
     return s

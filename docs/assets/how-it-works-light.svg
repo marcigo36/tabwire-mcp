@@ -1,16 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-label="How Tabwire works: your AI app talks MCP to your relay on Cloudflare, which forwards each tool call over a WebSocket to your app's open browser tab.">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-label="How Tabwire works: the user's AI app talks MCP to their relay on Cloudflare, which forwards each tool call over a WebSocket to your app's open browser tab.">
   <rect width="1280" height="400" rx="24" fill="#FAF8F4"/>
   <rect x="40" y="72" width="296" height="236" rx="18" fill="#FFFFFF" stroke="#D9D4CA" stroke-width="1.5"/>
   <text x="68" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" letter-spacing="1.5" fill="#5E6472">THE AGENT</text>
-  <text x="68" y="152" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#17191F">Your AI</text>
+  <text x="68" y="152" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#17191F">Their AI</text>
   <text x="68" y="190" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">Claude, ChatGPT, Codex</text>
   <text x="68" y="218" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">VS Code, Claude Code</text>
   <text x="68" y="246" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">Other MCP clients</text>
   <rect x="492" y="72" width="296" height="236" rx="18" fill="#FFFFFF" stroke="#4A55D4" stroke-width="2.5"/>
   <text x="520" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" letter-spacing="1.5" fill="#4A55D4">THE BRIDGE</text>
-  <text x="520" y="152" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#17191F">Your relay</text>
+  <text x="520" y="152" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#17191F">Their relay</text>
   <text x="520" y="190" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">A Cloudflare Worker on</text>
-  <text x="520" y="218" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">your own free account</text>
+  <text x="520" y="218" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">their own free account</text>
   <text x="520" y="246" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#5E6472">One connector per app</text>
   <rect x="944" y="72" width="296" height="236" rx="18" fill="#FFFFFF" stroke="#D9D4CA" stroke-width="1.5"/>
   <text x="972" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" letter-spacing="1.5" fill="#5E6472">THE TOOLS</text>
@@ -27,6 +27,6 @@
   <path d="M928 182.0 L938 190.0 L928 198.0" stroke="#4A55D4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
   <path d="M804 182.0 L794 190.0 L804 198.0" stroke="#4A55D4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
   <text x="866.0" y="172.0" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#17191F">WebSocket</text>
-  <text x="866.0" y="222.0" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#5E6472">your browsers only</text>
-  <text x="640.0" y="364" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#5E6472">Calls pass straight through. The relay runs on your own account and never stores your app's data.</text>
+  <text x="866.0" y="222.0" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#5E6472">their browsers only</text>
+  <text x="640.0" y="364" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#5E6472">Calls pass straight through. The relay runs on the user's own account and never stores your app's data.</text>
 </svg>

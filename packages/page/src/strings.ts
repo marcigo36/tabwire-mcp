@@ -9,6 +9,8 @@ export interface Strings {
   relayPrompt: string;
   relayLabel: string;
   relayHelp: string;
+  /** A link to the setup guide, for users without a relay (see the `setupGuide` option). */
+  relaySetup: string;
   relayPlaceholder: string;
   relaySave: string;
   relayInvalid: string;
@@ -40,6 +42,8 @@ export interface Strings {
   // Connected view
   connectorLabel: string;
   connectorHelp: string;
+  /** Below the connector address: when the AI can use the app. */
+  connectedNote: string;
   copy: string;
   copied: string;
   forget: string;
@@ -63,16 +67,17 @@ export interface Strings {
 export const defaultStrings: Strings = {
   dialogTitle: "Connect your AI",
   close: "Close",
-  relayPrompt: "Paste your relay address. You only do this once in this browser.",
+  relayPrompt: "Let your AI app, like Claude or ChatGPT, use this app for you. It connects through a relay of your own.",
   relayLabel: "Relay address",
-  relayHelp: "Setting up a relay prints this address.",
+  relayHelp: "Setting up a relay prints this address. You only do this once in this browser.",
+  relaySetup: "No relay yet? Here's how to set one up.",
   relayPlaceholder: "https://tabwire-relay.you.workers.dev",
   relaySave: "Continue",
   relayInvalid: "That isn't a relay address. Use https://, or http:// only for localhost.",
-  relayUnreachable: "Couldn't reach a relay at that address.",
+  relayUnreachable: "Couldn't reach a relay at that address. If you just set it up, give it a minute.",
   relayNotARelay: "That address answers, but it isn't a Tabwire relay.",
   changeRelay: "Use a different relay",
-  enrollPrompt: "Connect this browser to your relay. You'll enter your owner passphrase once.",
+  enrollPrompt: "Connect this browser to your relay. You'll enter your owner passphrase once: the one you chose when you set up the relay.",
   enrollButton: "Connect this browser",
   enrollWaiting: "Finish in the window that opened…",
   enrollPopupBlocked: "Your browser blocked the window. Allow pop-ups for this site and try again.",
@@ -89,7 +94,8 @@ export const defaultStrings: Strings = {
   statusInUse: "Your AI is using this app in another tab or browser.",
   useHere: "Use here",
   connectorLabel: "Add this address to your AI app as a connector.",
-  connectorHelp: "In Claude: Settings › Connectors › Add custom connector. In ChatGPT, VS Code or another agent, add it as a remote MCP server.",
+  connectorHelp: "In Claude: Settings › Connectors › Add custom connector. In ChatGPT, VS Code or another agent, add it as a remote MCP server. Then sign in with your passphrase when it asks.",
+  connectedNote: "Your AI can use this app while it's open in a tab.",
   copy: "Copy",
   copied: "Copied",
   forget: "Forget this browser",

@@ -8,11 +8,11 @@
 # Tabwire
 
 **Let any AI agent use your web app.**<br>
-Your app's open tab becomes an MCP server, through a relay on the user's own Cloudflare account.
+Add a few lines, and your app's open tab becomes an MCP server your users' AI can call.
 
 Claude · ChatGPT · VS Code · Claude Code · Codex
 
-[Add it to your app](#add-it-to-your-app) · [How it works](#how-it-works) · [Set up](#set-up-in-three-steps) · [Security](#security)
+[Add it to your app](#add-it-to-your-app) · [What your users do](#what-your-users-do) · [How it works](#how-it-works) · [Security](#security)
 
 [![CI](https://github.com/marcigo36/tabwire-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/marcigo36/tabwire-mcp/actions/workflows/ci.yml)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
@@ -23,8 +23,8 @@ Claude · ChatGPT · VS Code · Claude Code · Codex
 </div>
 
 - **Your code does the work.** No scraping, no clicking through the page. You write the tools, and they run in your app, with your validation and your save path.
-- **Any agent, any device.** Each app becomes a standard MCP server with standard OAuth sign-in. Add it once to the AI app you use, and it works wherever that AI app runs, phones included.
-- **Nobody in the middle.** Each user runs a small relay on their own free Cloudflare account, set up with one command. There's no Tabwire server, and the relay stores none of your app's data.
+- **Any agent, any device.** Your app becomes a standard MCP server with standard OAuth sign-in. Your users add it once to the AI app they use, and it works wherever that AI app runs, phones included.
+- **Nothing to host.** Each user runs a small relay on their own free Cloudflare account, set up with one command. You run no server, there's no Tabwire service, and the relay stores none of your app's data.
 
 ## Add it to your app
 
@@ -61,7 +61,15 @@ That's the whole integration. Your users press **Connect** once, and their AI ca
 
 **Already have an MCP server?** Expose it as is: `exposeMcpServer(tabwire, server)` from `@tabwire/page/mcp` serves a server written with the official SDK, with its tools, resources and prompts.
 
-## What your users see
+## What your users do
+
+Your users set Tabwire up once, with the **[setup guide](docs/setup.md)**:
+
+1. **Deploy a relay** on their free Cloudflare account, with `npx tabwire-relay deploy`.
+2. **Connect your app.** They press your Connect button, paste their relay address and type their passphrase.
+3. **Add it to their AI.** Your app then shows its MCP address, which they add to Claude, ChatGPT or another AI app.
+
+The connect dialog links users without a relay to the guide, so you don't need setup docs of your own. Link to it from your help pages too, or point the dialog at your own page with the `setupGuide` option.
 
 <table>
 <tr>
@@ -88,37 +96,19 @@ That's the whole integration. Your users press **Connect** once, and their AI ca
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-dark.svg">
-  <img src="docs/assets/how-it-works-light.svg" alt="Your AI app talks MCP to your relay on Cloudflare, which forwards each tool call over a WebSocket to your app's open browser tab." width="100%">
+  <img src="docs/assets/how-it-works-light.svg" alt="The user's AI app talks MCP to their relay on Cloudflare, which forwards each tool call over a WebSocket to your app's open browser tab." width="100%">
 </picture>
 
 1. Your app's tab connects to the user's relay and tells it which tools it has.
-2. The AI app connects to the relay as an MCP server. Each app has its own address, such as `https://tabwire-relay.you.workers.dev/s/recipe-box/mcp`.
-3. When the AI calls a tool, the relay forwards the call to the tab, the tab runs your `execute`, and the result goes back. If the app is open in several tabs, one of them has the connection, and **Use here** in another tab moves it.
-4. While the tab is closed, the AI still sees the tools. A call waits up to 90 seconds for the tab to come back, then tells the AI to ask the user to open the app.
+2. The user's AI app connects to the relay as an MCP server. Each app has its own address on it, such as `https://tabwire-relay.you.workers.dev/s/recipe-box/mcp`.
+3. When the AI calls a tool, the relay forwards the call to the tab, the tab runs your `execute`, and the result goes back. If your app is open in several tabs, one of them has the connection, and **Use here** in another tab moves it.
+4. While the tab is closed, the AI still sees your tools. A call waits up to 90 seconds for the tab to come back, then tells the AI to ask the user to open your app.
 
-**On phones and tablets** a browser pauses a tab soon after it leaves the screen. The page reconnects the moment it's shown again, so in practice you ask your AI, switch to the app, and the call lands. The AI is asked to remind the user once per conversation. On a computer, background tabs keep working.
-
-## Set up in three steps
-
-This is what your users do, once. Put it in your docs.
-
-**1. Deploy a relay.** On a computer with Node.js 22.12 or newer:
-
-```sh
-npx tabwire-relay deploy
-```
-
-It logs in to Cloudflare (a free account is enough), deploys the relay, and asks for an **owner passphrase**, or makes one up. Then it prints the relay's address.
-
-**2. Connect the app.** In the app, press **Connect**, paste the relay address and type the passphrase. The app then shows its MCP address.
-
-**3. Add it to your AI.** Paste the MCP address where your AI app takes a remote MCP server, then sign in with the passphrase. In Claude, that's **Settings › Connectors › Add custom connector**, and it then works in Claude's mobile apps too.
-
-One relay serves every Tabwire app the user has. Updating it is `npx tabwire-relay@latest deploy`. More in the [`tabwire-relay` guide](packages/cli).
+**On phones and tablets** a browser pauses a tab soon after it leaves the screen. The page reconnects the moment it's shown again, so in practice the user asks their AI, switches to your app, and the call lands. The AI is asked to remind them once per conversation. On a computer, background tabs keep working.
 
 ## Works with
 
-An AI app can sign in if it identifies itself with a [client metadata document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration), the way MCP now recommends. The relay has no client registration, so strangers can't fill its storage, and it sends sign-ins only to the clients it knows and to programs on your own computer.
+An AI app can sign in to a relay if it identifies itself with a [client metadata document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration), the way MCP now recommends. The relay has no client registration, so strangers can't fill its storage, and it sends sign-ins only to the clients it knows and to programs on the user's own computer.
 
 | AI app | Works | Tried |
 | --- | --- | --- |
@@ -129,7 +119,7 @@ An AI app can sign in if it identifies itself with a [client metadata document](
 | VS Code 1.106 and later | Should | Not yet: the relay accepts its client metadata document |
 | Cursor | Not until it supports client metadata documents | |
 | Gemini CLI, Mistral Le Chat | No: they only use client registration | |
-| Anything else | If it supports client metadata documents, and signs in through a program on your computer or an address the relay owner [allows](packages/relay#settings) | |
+| Anything else | If it supports client metadata documents, and signs in through a program on the user's computer or an address the relay owner [allows](packages/relay#settings) | |
 
 ## Develop locally
 
@@ -155,16 +145,15 @@ Then add the app to a local agent. For Claude Code:
 claude mcp add --transport http recipe-box http://localhost:8787/s/recipe-box/mcp
 ```
 
-Run `/mcp` in Claude Code to sign in, and ask it to use your app. Hosted AI apps like Claude and ChatGPT can't reach your computer, and Codex signs in only to a deployed relay, so those need `npx tabwire-relay deploy`.
+Run `/mcp` in Claude Code to sign in, and ask it to use your app. Hosted AI apps like Claude and ChatGPT can't reach your computer, and Codex signs in only to a deployed relay, so to try those, deploy a relay of your own as in the [setup guide](docs/setup.md).
 
 ## Security
 
-- **One key.** The owner passphrase is the only key to a relay. It's needed to connect a browser and to sign an AI app in. Ten wrong tries within 15 minutes lock it for a while.
-- **One lock.** `npx tabwire-relay passphrase` changes it, and signs out every browser and every AI app at once.
-- **Bound to your site.** A browser's connection is tied to the app's origin, which the browser itself reports. A copied token is useless on another site.
-- **Known clients only.** A sign-in can only go to the AI apps [above](#works-with), to programs on your own computer, or to addresses the relay owner adds. A stranger's look-alike client gets nothing, even if you type your passphrase.
-- **Checked arguments.** The relay checks every call's arguments against the tool's schema before your code sees them.
-- **Your approvals.** The AI app's own settings decide which tools run freely and which ask first. Mark risky tools with `annotations: { destructiveHint: true }`. Your app hears of every call first, through `beforeAgentCall`, and can refuse it.
+- **One key per user.** A relay's owner passphrase is the only key to it, needed to connect a browser and to sign an AI app in. Ten wrong tries within 15 minutes lock it for a while, and changing it signs everyone out at once.
+- **Bound to your site.** A browser's connection is tied to your app's origin, which the browser itself reports. A copied token is useless on another site.
+- **Known clients only.** A sign-in can only go to the AI apps [above](#works-with), to programs on the user's computer, or to addresses the relay owner adds. A stranger's look-alike client gets nothing, even if the user types their passphrase.
+- **Checked arguments.** The relay checks every call's arguments against your tool's schema before your code sees them.
+- **Approvals.** The user's AI app decides which tools run freely and which ask first. Mark risky tools with `annotations: { destructiveHint: true }`. Your app hears of every call first, through `beforeAgentCall`, and can refuse it.
 - **Hard to exhaust.** Signing in stores nothing until the passphrase is typed, so a stranger can't use up a free plan's storage and break sign-ins.
 - **Nothing stored.** Tool arguments and results pass through memory only. The relay stores the tool list, hashed tokens and the sign-in records it needs, and nothing else.
 
@@ -173,9 +162,15 @@ Run `/mcp` in Claude Code to sign in, and ask it to use your app. Hosted AI apps
 | Package | What it's for |
 | --- | --- |
 | [`@tabwire/page`](packages/page) | For your app: registers tools, connects to the relay, shows the connect dialog. |
-| [`tabwire-relay`](packages/cli) | For your users: deploys and updates their relay, and runs one locally. |
+| [`tabwire-relay`](packages/cli) | For your users: deploys and updates their relay. For you: runs one locally. |
 | [`packages/relay`](packages/relay) | The relay itself, a Cloudflare Worker. It ships inside `tabwire-relay`. |
 | [`examples/demo`](examples/demo) | A small party-sheet app, used for testing and as a working example. |
+
+## What's next
+
+- **Hosted relays.** An app could run one relay for all of its users, so they skip the setup entirely. They'd connect through their account in your app, and confirm their AI app with a short code your app shows. It's designed, not built: if you'd like it for your app, [open an issue](https://github.com/marcigo36/tabwire-mcp/issues).
+- **One relay address for every app.** Today users paste their relay address into each app once. A shared picker would remember it.
+- **Your app inside the chat**, as an interactive view through MCP Apps.
 
 ## Working on Tabwire
 
@@ -197,7 +192,7 @@ npm run build
 | `npm run dev:relay` | The relay from source on `http://localhost:8787`, with live reload (first `cp packages/relay/.dev.vars.example packages/relay/.dev.vars`) |
 | `npm run dev:demo` | The demo app on `http://localhost:5173` |
 
-The design, the decisions behind it and the open questions are in [docs/spec.md](docs/spec.md).
+The design, the decisions behind it and the open questions are in [docs/spec.md](docs/spec.md). The user-facing [setup guide](docs/setup.md) is in `docs` too.
 
 ## License
 

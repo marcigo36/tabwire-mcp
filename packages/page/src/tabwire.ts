@@ -39,6 +39,8 @@ export { LIBRARY_VERSION };
 export const LIBRARY_NAME = "@tabwire/page";
 /** The oldest relay this release works with. Raise it when the page needs a relay change. */
 export const MIN_RELAY_VERSION = 1;
+/** The guide for users without a relay, which the connect dialog links to unless the app names its own. */
+const SETUP_GUIDE_URL = "https://github.com/marcigo36/tabwire-mcp/blob/HEAD/docs/setup.md";
 
 const MAX_BACKOFF_MS = 30_000;
 /** Coming back to the page, a socket that doesn't answer a ping this fast is replaced. */
@@ -228,6 +230,11 @@ export interface TabwireOptions {
    * dialog. An app provider that hosts a relay passes its address instead.
    */
   relay?: "user" | string;
+  /**
+   * Where the connect dialog's "No relay yet?" link goes: Tabwire's setup guide by
+   * default, or your own page. `false` hides it.
+   */
+  setupGuide?: string | false;
   /** Shown to the AI in messages such as "<title> isn't open". Defaults to document.title. */
   title?: string;
   /** Translations for any UI text. */
@@ -491,6 +498,11 @@ export class Tabwire {
   get relay(): string | undefined {
     if (this.relayIsFixed) return normalizeRelay(this.options.relay!);
     return this.read(RELAY_KEY);
+  }
+
+  /** Where the dialog's "No relay yet?" link goes, or undefined when the app hid it. */
+  get setupGuide(): string | undefined {
+    return this.options.setupGuide === false ? undefined : this.options.setupGuide || SETUP_GUIDE_URL;
   }
 
   /** True when the app passed its own relay address, so the user can't change it. */

@@ -8,6 +8,8 @@ npx tabwire-relay deploy
 
 You need Node.js 22.12 or newer (Wrangler needs it) and a Cloudflare account. The free plan is enough, and going over a free limit makes calls fail rather than cost money.
 
+New to Tabwire? The [setup guide](https://github.com/marcigo36/tabwire-mcp/blob/HEAD/docs/setup.md) takes you from here to your AI using an app, step by step. This page is the command reference.
+
 ## Commands
 
 | Command | |
