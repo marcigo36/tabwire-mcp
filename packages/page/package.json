@@ -1,6 +1,6 @@
 {
   "name": "@tabwire/page",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Let AI agents (Claude, ChatGPT, any MCP client) use your web app's tools through the user's own Tabwire relay",
   "type": "module",
   "license": "MIT",
