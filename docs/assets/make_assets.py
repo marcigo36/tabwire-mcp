@@ -78,9 +78,41 @@ def diagram(t):
 '''
     return s
 
+def social(t):
+    """The repository's social preview (GitHub › Settings › Social preview), 1280x640."""
+    W, H = 1280, 640
+    s = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
+  <rect width="{W}" height="{H}" fill="{t['bg']}"/>
+  <g transform="translate(92 168) scale(1.5)">{mark(t['ink'], t['accent'])}</g>
+  <text x="200" y="244" font-family="{FONT}" font-size="84" font-weight="750" letter-spacing="-2.5" fill="{t['ink']}">Tabwire</text>
+  <text x="100" y="356" font-family="{FONT}" font-size="40" font-weight="650" letter-spacing="-0.8" fill="{t['ink']}">Let any AI agent use</text>
+  <text x="100" y="406" font-family="{FONT}" font-size="40" font-weight="650" letter-spacing="-0.8" fill="{t['ink']}">your web app.</text>
+  <text x="100" y="462" font-family="{FONT}" font-size="24" fill="{t['muted']}">Its open tab becomes an MCP server, through</text>
+  <text x="100" y="494" font-family="{FONT}" font-size="24" fill="{t['muted']}">a relay on the user's own Cloudflare account.</text>
+  <text x="100" y="566" font-family="{MONO}" font-size="19" fill="{t['muted']}">github.com/marcigo36/tabwire-mcp</text>
+'''
+    x, w, h, gap, y0 = 784, 400, 104, 52, 116
+    steps = [("Your users' AI", "Claude, ChatGPT, any MCP client", False),
+             ("Their own relay", "A free Cloudflare Worker", True),
+             ("Your app's tab", "Runs your tools, with your code", False)]
+    for i, (title, line, hi) in enumerate(steps):
+        y = y0 + i * (h + gap)
+        s += f'''  <rect x="{x}" y="{y}" width="{w}" height="{h}" rx="18" fill="{t['card']}" stroke="{t['accent'] if hi else t['line']}" stroke-width="{2.5 if hi else 1.5}"/>
+  <text x="{x+28}" y="{y+45}" font-family="{FONT}" font-size="26" font-weight="700" fill="{t['ink']}">{title}</text>
+  <text x="{x+28}" y="{y+77}" font-family="{FONT}" font-size="19" fill="{t['muted']}">{line}</text>
+'''
+        if i < 2:
+            ax, a1, a2 = x + 56, y + h + 8, y + h + gap - 8
+            s += f'''  <path d="M{ax} {a1} V{a2}" stroke="{t['accent']}" stroke-width="3" stroke-linecap="round"/>
+  <path d="M{ax-7} {a2-9} L{ax} {a2} L{ax+7} {a2-9}" stroke="{t['accent']}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="{ax+20}" y="{(a1+a2)/2+6}" font-family="{FONT}" font-size="17" font-weight="600" fill="{t['muted']}">{"MCP" if i == 0 else "WebSocket"}</text>
+'''
+    return s + "</svg>\n"
+
 (out / "favicon.svg").write_text(favicon())
 (out / "app-icon.svg").write_text(app_icon(themes["light"]))
 for name, t in themes.items():
     (out / f"icon-{name}.svg").write_text(icon(t))
     (out / f"how-it-works-{name}.svg").write_text(diagram(t))
+    (out / f"social-preview-{name}.svg").write_text(social(t))
 print("ok")

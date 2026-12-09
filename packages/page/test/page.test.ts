@@ -908,7 +908,7 @@ describe("one tab at a time", () => {
       tw.destroy();
       return link && { href: link.href, text: link.textContent, target: link.target };
     };
-    expect(guideLink({})).toEqual({ href: "https://github.com/marcigo36/tabwire-mcp/blob/HEAD/docs/setup.md", text: defaultStrings.relaySetup, target: "_blank" });
+    expect(guideLink({})).toEqual({ href: "https://marcigo36.github.io/tabwire-mcp/setup", text: defaultStrings.relaySetup, target: "_blank" });
     expect(guideLink({ setupGuide: "https://recipes.example.com/help/ai" })?.href).toBe("https://recipes.example.com/help/ai");
     expect(guideLink({ setupGuide: false })).toBeNull();
   });

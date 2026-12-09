@@ -12,7 +12,7 @@ Add a few lines, and your app's open tab becomes an MCP server your users' AI ca
 
 Claude · ChatGPT · VS Code · Claude Code · Codex
 
-[Add it to your app](#add-it-to-your-app) · [What your users do](#what-your-users-do) · [How it works](#how-it-works) · [Security](#security)
+[Website](https://marcigo36.github.io/tabwire-mcp/) · [Add it to your app](#add-it-to-your-app) · [What your users do](#what-your-users-do) · [How it works](#how-it-works) · [Security](#security)
 
 [![CI](https://github.com/marcigo36/tabwire-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/marcigo36/tabwire-mcp/actions/workflows/ci.yml)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
@@ -63,7 +63,7 @@ That's the whole integration. Your users press **Connect** once, and their AI ca
 
 ## What your users do
 
-Your users set Tabwire up once, with the **[setup guide](docs/setup.md)**:
+Your users set Tabwire up once, with the **[setup guide](https://marcigo36.github.io/tabwire-mcp/setup)**:
 
 1. **Deploy a relay** on their free Cloudflare account, with `npx tabwire-relay deploy`.
 2. **Connect your app.** They press your Connect button, paste their relay address and type their passphrase.
@@ -145,7 +145,7 @@ Then add the app to a local agent. For Claude Code:
 claude mcp add --transport http recipe-box http://localhost:8787/s/recipe-box/mcp
 ```
 
-Run `/mcp` in Claude Code to sign in, and ask it to use your app. Hosted AI apps like Claude and ChatGPT can't reach your computer, and Codex signs in only to a deployed relay, so to try those, deploy a relay of your own as in the [setup guide](docs/setup.md).
+Run `/mcp` in Claude Code to sign in, and ask it to use your app. Hosted AI apps like Claude and ChatGPT can't reach your computer, and Codex signs in only to a deployed relay, so to try those, deploy a relay of your own as in the [setup guide](https://marcigo36.github.io/tabwire-mcp/setup).
 
 ## Security
 
@@ -192,7 +192,7 @@ npm run build
 | `npm run dev:relay` | The relay from source on `http://localhost:8787`, with live reload (first `cp packages/relay/.dev.vars.example packages/relay/.dev.vars`) |
 | `npm run dev:demo` | The demo app on `http://localhost:5173` |
 
-The design, the decisions behind it and the open questions are in [docs/spec.md](docs/spec.md). The user-facing [setup guide](docs/setup.md) is in `docs` too.
+The design, the decisions behind it and the open questions are in [docs/spec.md](docs/spec.md). The [website](https://marcigo36.github.io/tabwire-mcp/) and its setup guide are in `docs` too, and GitHub Pages publishes them from `master`.
 
 ## License
 

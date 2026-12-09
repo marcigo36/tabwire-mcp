@@ -1,0 +1,20 @@
+# GitHub Pages builds this folder into https://marcigo36.github.io/tabwire-mcp/.
+title: Tabwire
+description: Let Claude, ChatGPT and other AI apps use your web apps, through a relay of your own.
+url: https://marcigo36.github.io
+baseurl: /tabwire-mcp
+lang: en
+plugins:
+  - jekyll-seo-tag
+  - jekyll-sitemap
+kramdown:
+  # The guide's header is HTML with Markdown inside, as GitHub renders it.
+  parse_block_html: true
+defaults:
+  - scope: { path: "" }
+    values:
+      layout: default
+      image: /assets/social-preview.png
+exclude:
+  - spec.md
+  - assets/make_assets.py

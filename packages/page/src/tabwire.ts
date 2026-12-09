@@ -40,7 +40,7 @@ export const LIBRARY_NAME = "@tabwire/page";
 /** The oldest relay this release works with. Raise it when the page needs a relay change. */
 export const MIN_RELAY_VERSION = 1;
 /** The guide for users without a relay, which the connect dialog links to unless the app names its own. */
-const SETUP_GUIDE_URL = "https://github.com/marcigo36/tabwire-mcp/blob/HEAD/docs/setup.md";
+const SETUP_GUIDE_URL = "https://marcigo36.github.io/tabwire-mcp/setup";
 
 const MAX_BACKOFF_MS = 30_000;
 /** Coming back to the page, a socket that doesn't answer a ping this fast is replaced. */

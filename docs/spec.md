@@ -126,7 +126,7 @@ connectButton.onclick = () => tw.openConnectDialog();
 
 **What `@tabwire/page` does**
 
-- **Finds the relay.** With `relay: "user"`, the first Connect asks the user to paste their relay address, and the page remembers it in localStorage. Below the field, "No relay yet?" links to the setup guide, `docs/setup.md`, or to the app's own page with `setupGuide` (`false` hides it). Decided Dec 7, from the release review: a user without a relay otherwise hit a dead end in the dialog.
+- **Finds the relay.** With `relay: "user"`, the first Connect asks the user to paste their relay address, and the page remembers it in localStorage. Below the field, "No relay yet?" links to the setup guide on the website (`/setup`), or to the app's own page with `setupGuide` (`false` hides it). Decided Dec 7, from the release review: a user without a relay otherwise hit a dead end in the dialog.
 - **Checks the relay version.** Each release states the minimum relay version it needs. If the relay reports an older version, the dialog says: "This app needs a newer relay. Next time you're at your computer, run `npx tabwire-relay@latest deploy`", with a copy button.
 - **Enrolls the browser once.** The first Connect opens the relay's enroll page in a popup. The enrollment token it returns stays in localStorage, so reloads and new tabs connect without asking again.
 - **Holds one WebSocket to the relay, in one tab at a time.** The app's connection belongs to one tab; calls go only there. A tab that connects on its own (on load, after a reload or a dropped socket) gets it only if it already holds it or no tab is connected. Otherwise its status is `in-use-elsewhere`, and the dialog offers **Use here**, which calls `tw.takeOver()`. Taking over is always deliberate: the other tab stays disconnected until someone takes it back, so two tabs never fight over the connection. An app that wants the connection to follow the user can call `takeOver()` itself, for example on focus or when an edit starts (decided Dec 4: predictable beats seamless). An app with its own one-tab rule starts with `autoConnect: false`, calls `takeOver()` in the tab its rule picks and `disconnect()` in the others. With `autoConnect: false` a tab stays `disconnected` until the app connects it, even when it gains focus. A `takeOver()` before the browser is enrolled only updates the status; the tab where the user then enrolls takes the connection (review, Dec 6).
@@ -366,7 +366,7 @@ These notes are for whoever implements the spec, so the first commits land in th
 - `packages/relay`: `@tabwire/relay`, the Worker and its two Durable Objects
 - `packages/cli`: `tabwire-relay`, the setup script. Its build bundles the relay into `relay/worker.js`, so `npx` needs nothing else.
 - `examples/demo`: a plain HTML page with four tools of its own, used by the tests and as a working example
-- `docs`: this spec, the setup guide for users (`setup.md`), and the images (`assets/`)
+- `docs`: this spec, and the website GitHub Pages publishes from it (decided Dec 9: plain Jekyll, no build tool): a landing page for users (`index.html`), the setup guide (`setup.md`), one layout and stylesheet, and the images (`assets/`)
 
 **What the relay stores**
 

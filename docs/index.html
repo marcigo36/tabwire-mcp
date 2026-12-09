@@ -1,0 +1,71 @@
+---
+title: Tabwire, let your AI use your web apps
+description: Claude, ChatGPT and other AI apps can work in the web apps you use, with the tools each app offers. Set it up once, on your own free Cloudflare account.
+body_class: home
+---
+
+<section class="hero">
+  <div class="hero-text">
+    <h1>Let your AI use your web apps.</h1>
+    <p class="lead">Ask Claude, ChatGPT or another AI app to add a recipe, update a character or tidy a list, and it does it in the app itself, with the tools the app offers. You set it up once, on your own free Cloudflare account.</p>
+    <p class="actions">
+      <a class="button primary" href="{{ '/setup' | relative_url }}">Set it up</a>
+      <a class="button" href="#how-it-works">How it works</a>
+    </p>
+    <p class="aside">Building a web app? <a href="https://github.com/marcigo36/tabwire-mcp">Add Tabwire to it</a> with a few lines of code.</p>
+  </div>
+  <figure class="hero-shot">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="{{ '/assets/connect-dialog-dark.webp' | relative_url }}">
+      <img src="{{ '/assets/connect-dialog-light.webp' | relative_url }}" width="468" height="522" alt="An app's connect window, showing Connected and the address to add to your AI app, with a Copy button">
+    </picture>
+  </figure>
+</section>
+
+<section id="how-it-works">
+  <h2>How it works</h2>
+  <p class="section-lead">Apps that support Tabwire have a button for connecting your AI. Behind it, a small relay of your own passes your AI's requests to the app's open tab.</p>
+  <ol class="steps">
+    <li>
+      <h3>Deploy your relay</h3>
+      <p>One command on a computer puts it on your free Cloudflare account. One relay serves every app that supports Tabwire.</p>
+    </li>
+    <li>
+      <h3>Connect the app</h3>
+      <p>Press the app's connect button, paste your relay's address and type your passphrase.</p>
+    </li>
+    <li>
+      <h3>Add it to your AI</h3>
+      <p>Paste the address the app shows into Claude, ChatGPT or another AI app. Then just ask, from your computer or your phone.</p>
+    </li>
+  </ol>
+  <p><a href="{{ '/setup' | relative_url }}">Read the setup guide</a>: what you need, each step, and what to do if something goes wrong.</p>
+</section>
+
+<section>
+  <h2>Yours, not ours</h2>
+  <dl class="points">
+    <div><dt>Nobody in between</dt><dd>The relay runs on your own Cloudflare account. There's no Tabwire company or server, and nobody else can use your relay.</dd></div>
+    <div><dt>Nothing kept</dt><dd>What your AI asks an app and what the app answers pass straight through. Your relay keeps only each app's list of tools and its sign-ins.</dd></div>
+    <div><dt>One key</dt><dd>Your passphrase is needed to connect a browser and to let an AI app in. Change it, and everything is signed out at once.</dd></div>
+    <div><dt>The app stays in charge</dt><dd>Your AI uses the tools the app offers, with the app's own checks, instead of clicking around the page. Your AI app lets you choose which tools ask you first.</dd></div>
+    <div><dt>Free</dt><dd>Cloudflare's free plan is enough. Going over one of its limits makes requests fail; it never sends you a bill.</dd></div>
+    <div><dt>Open source</dt><dd>Every line is <a href="https://github.com/marcigo36/tabwire-mcp">on GitHub</a>, under the MIT license.</dd></div>
+  </dl>
+</section>
+
+<section>
+  <h2>Works with</h2>
+  <ul class="clients">
+    <li><strong>Claude</strong> on the web, the desktop, iPhone, iPad and Android. Tried on the web and iPad.</li>
+    <li><strong>ChatGPT, Claude Code, Codex and VS Code</strong> should work too. They haven't all been tried yet.</li>
+    <li><strong>Other AI apps</strong> that take a remote MCP server and sign in with a client metadata document. <a href="https://github.com/marcigo36/tabwire-mcp#works-with">The full list</a>.</li>
+  </ul>
+  <p>On a phone or tablet, the browser pauses a tab soon after you leave it. Ask your AI, then switch to the app, and the request goes through.</p>
+</section>
+
+<section class="closing">
+  <h2>Ready when you are</h2>
+  <p>You need a computer for the setup, once. After that, it works from your phone too.</p>
+  <p class="actions"><a class="button primary" href="{{ '/setup' | relative_url }}">Set it up</a></p>
+</section>
