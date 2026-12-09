@@ -4,6 +4,8 @@ description: Let Claude, ChatGPT and other AI apps use your web apps, through a 
 url: https://marcigo36.github.io
 baseurl: /tabwire-mcp
 lang: en
+webmaster_verifications:
+  google: Ne7UxVh8EPNpqfgC083VjdeCbqTSduc2-xP9Avbqjjk
 plugins:
   - jekyll-seo-tag
   - jekyll-sitemap
@@ -15,6 +17,11 @@ defaults:
     values:
       layout: default
       image: /assets/social-preview.png
+  # The guide keeps no front matter, so GitHub shows it cleanly too.
+  - scope: { path: setup.md }
+    values:
+      title: Connect your AI to a web app
+      description: How to set up your own Tabwire relay and let Claude, ChatGPT or another AI app use a web app, step by step.
 exclude:
   - spec.md
   - assets/make_assets.py
