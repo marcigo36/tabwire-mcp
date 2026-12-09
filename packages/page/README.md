@@ -15,7 +15,7 @@ npm install @tabwire/page
 ```ts
 import { Tabwire } from "@tabwire/page";
 
-const tabwire = new Tabwire({ app: "recipe-box" });
+const tabwire = new Tabwire({ app: "recipe-box", title: "Recipe Box" });
 
 tabwire.registerTool({
   name: "add_recipe",
@@ -51,9 +51,9 @@ The AI reads your tool's name, description and schema, and nothing else. A few h
 | --- | --- | --- |
 | `app` | required | Your app's id: lowercase letters, digits and dashes. It becomes the connector address `/s/<app>/mcp`, so keep it stable. |
 | `instructions` | | Told to the AI when it connects: your data format, which tool to start with. See [Instructions and resources](#instructions-and-resources). |
-| `title` | `document.title`, or else `app` | The name the AI uses for your app, as in "Recipe Box isn't open". |
+| `title` | `document.title`, or else `app` | The name the AI uses for your app, as in "Recipe Box isn't open". Set it, and the setup guide names your app too. |
 | `relay` | `"user"` | `"user"` asks the user for their relay address in the connect dialog. Pass an address to fix it, for example `"http://localhost:8787"` in development. |
-| `setupGuide` | the [setup guide](https://marcigo36.github.io/tabwire-mcp/setup) | Where the dialog's "No relay yet?" link goes. Pass your own help page, or `false` to hide it. |
+| `setupGuide` | the [setup guide](https://marcigo36.github.io/tabwire-mcp/setup) | Where the dialog's "No relay yet?" link goes. The setup guide names your app if you set `title`. Pass your own help page, or `false` to hide it. |
 | `debug` | `false` | Logs connection events and every call, with arguments and results, to the console. |
 | `strings` | English | Replaces any text in the dialog. See [Translating](#translating). |
 | `storage` | `localStorage` | Where the relay address and this browser's token are kept. |

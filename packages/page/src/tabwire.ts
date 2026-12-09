@@ -232,10 +232,10 @@ export interface TabwireOptions {
   relay?: "user" | string;
   /**
    * Where the connect dialog's "No relay yet?" link goes: Tabwire's setup guide by
-   * default, or your own page. `false` hides it.
+   * default, which then names the app if you set `title`, or your own page. `false` hides it.
    */
   setupGuide?: string | false;
-  /** Shown to the AI in messages such as "<title> isn't open". Defaults to document.title. */
+  /** The app's name, shown to the AI in messages such as "<title> isn't open", and in the setup guide. Defaults to document.title, which the guide doesn't get. */
   title?: string;
   /** Translations for any UI text. */
   strings?: Partial<Strings>;
@@ -500,9 +500,18 @@ export class Tabwire {
     return this.read(RELAY_KEY);
   }
 
-  /** Where the dialog's "No relay yet?" link goes, or undefined when the app hid it. */
+  /**
+   * Where the dialog's "No relay yet?" link goes, or undefined when the app hid it.
+   * Tabwire's own guide gets the app's `title`, so it can say "go back to Recipe Box".
+   * Only a title the app set: document.title can hold the user's own data, such as
+   * an email address, and this link leaves for another site.
+   */
   get setupGuide(): string | undefined {
-    return this.options.setupGuide === false ? undefined : this.options.setupGuide || SETUP_GUIDE_URL;
+    if (this.options.setupGuide === false) return undefined;
+    if (this.options.setupGuide) return this.options.setupGuide;
+    const url = new URL(SETUP_GUIDE_URL);
+    if (this.options.title) url.searchParams.set("app", this.options.title);
+    return url.href;
   }
 
   /** True when the app passed its own relay address, so the user can't change it. */

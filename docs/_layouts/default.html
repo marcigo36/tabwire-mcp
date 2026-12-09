@@ -15,8 +15,8 @@
       Tabwire
     </a>
     <nav>
-      <a href="{{ '/setup' | relative_url }}">Setup guide</a>
-      <a href="https://github.com/marcigo36/tabwire-mcp">For developers</a>
+      <a href="{{ '/setup' | relative_url }}"><span class="wide">Setup guide</span><span class="narrow">Guide</span></a>
+      <a href="https://github.com/marcigo36/tabwire-mcp"><span class="wide">For developers</span><span class="narrow">Developers</span></a>
     </nav>
   </header>
   <main>
@@ -26,5 +26,36 @@
     <p>Tabwire is open source, under the MIT license. <a href="https://github.com/marcigo36/tabwire-mcp">Source and developer docs on GitHub</a>.</p>
     <p>Made by <a href="https://github.com/marcigo36">Márton Dániel</a>.</p>
   </footer>
+  <script>
+    // The connect dialog's link names the app the reader came from: /setup?app=Recipe Box.
+    const app = new URLSearchParams(location.search).get("app")?.trim();
+    if (app && app.length <= 60) {
+      const say = (selector, text) => document.querySelectorAll(selector).forEach((el) => (el.textContent = text));
+      say(".doc h1", `Connect your AI to ${app}`);
+      say(".app-name", app);
+      say(".app-back", `Go back to ${app}, and open its window for connecting your AI: the one you came from.`);
+    }
+
+    // A copy button on each command in the guide.
+    for (const pre of document.querySelectorAll(".doc pre")) {
+      const text = pre.textContent.trim();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "copy";
+      button.textContent = "Copy";
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          button.textContent = "Copied";
+        } catch {
+          // No clipboard access: select the command, so the keyboard can copy it.
+          getSelection().selectAllChildren(pre.querySelector("code") || pre);
+          button.textContent = "Selected";
+        }
+        setTimeout(() => (button.textContent = "Copy"), 1600);
+      });
+      pre.append(button);
+    }
+  </script>
 </body>
 </html>

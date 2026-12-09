@@ -12,7 +12,7 @@ body_class: home
       <a class="button primary" href="{{ '/setup' | relative_url }}">Set it up</a>
       <a class="button" href="#how-it-works">How it works</a>
     </p>
-    <p class="aside">Building a web app? <a href="https://github.com/marcigo36/tabwire-mcp">Add Tabwire to it</a> with a few lines of code.</p>
+    <p class="aside">Came here from an app? <a href="{{ '/setup' | relative_url }}">The setup guide</a> picks up from there.<br>Building a web app? <a href="https://github.com/marcigo36/tabwire-mcp">Add Tabwire to it</a> with a few lines of code.</p>
   </div>
   <figure class="hero-shot">
     <picture>
@@ -24,7 +24,7 @@ body_class: home
 
 <section id="how-it-works">
   <h2>How it works</h2>
-  <p class="section-lead">Apps that support Tabwire have a button for connecting your AI. Behind it, a small relay of your own passes your AI's requests to the app's open tab.</p>
+  <p class="section-lead">An app made with Tabwire has a button for connecting your AI. Behind it, a small relay of your own passes your AI's requests to the app's open tab.</p>
   <ol class="steps">
     <li>
       <h3>Deploy your relay</h3>
@@ -54,13 +54,19 @@ body_class: home
   </dl>
 </section>
 
-<section>
+<section id="works-with">
   <h2>Works with</h2>
-  <ul class="clients">
-    <li><strong>Claude</strong> on the web, the desktop, iPhone, iPad and Android. Tried on the web and iPad.</li>
-    <li><strong>ChatGPT, Claude Code, Codex and VS Code</strong> should work too. They haven't all been tried yet.</li>
-    <li><strong>Other AI apps</strong> that take a remote MCP server and sign in with a client metadata document. <a href="https://github.com/marcigo36/tabwire-mcp#works-with">The full list</a>.</li>
-  </ul>
+  <p class="section-lead">Any AI app that lets you add a remote MCP server, sometimes called a connector, and signs in the way your relay expects.</p>
+  <table class="clients">
+    <thead><tr><th>AI app</th><th>Works?</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Claude</strong> on the web, the desktop, iPhone, iPad and Android</td><td>Yes. Tried on the web and iPad.</td></tr>
+      <tr><td><strong>ChatGPT</strong>, <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>VS Code</strong> 1.106 and later</td><td>Should work. Not tried yet.</td></tr>
+      <tr><td><strong>Cursor</strong></td><td>Not yet. It needs an update on Cursor's side.</td></tr>
+      <tr><td><strong>Gemini CLI</strong>, <strong>Mistral Le Chat</strong></td><td>No. They sign in a way your relay doesn't allow.</td></tr>
+      <tr><td>Other AI apps</td><td>Try it. If your relay doesn't know the app, its sign-in page says "Client not allowed", and <a href="{{ '/setup#if-something-goes-wrong' | relative_url }}">the guide</a> shows how to allow it.</td></tr>
+    </tbody>
+  </table>
   <p>On a phone or tablet, the browser pauses a tab soon after you leave it. Ask your AI, then switch to the app, and the request goes through.</p>
 </section>
 

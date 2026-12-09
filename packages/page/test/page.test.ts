@@ -908,7 +908,10 @@ describe("one tab at a time", () => {
       tw.destroy();
       return link && { href: link.href, text: link.textContent, target: link.target };
     };
-    expect(guideLink({})).toEqual({ href: "https://marcigo36.github.io/tabwire-mcp/setup", text: defaultStrings.relaySetup, target: "_blank" });
+    // Only a title the app set: document.title can hold the user's own data.
+    document.title = "Inbox (3) - someone@example.com";
+    expect(guideLink({})?.href).toBe("https://marcigo36.github.io/tabwire-mcp/setup");
+    expect(guideLink({ title: "Recipe Box" })).toEqual({ href: "https://marcigo36.github.io/tabwire-mcp/setup?app=Recipe+Box", text: defaultStrings.relaySetup, target: "_blank" });
     expect(guideLink({ setupGuide: "https://recipes.example.com/help/ai" })?.href).toBe("https://recipes.example.com/help/ai");
     expect(guideLink({ setupGuide: false })).toBeNull();
   });

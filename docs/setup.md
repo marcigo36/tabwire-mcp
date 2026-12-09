@@ -9,7 +9,7 @@
 
 </div>
 
-Some web apps let your AI use them. Once connected, Claude, ChatGPT or another AI app can read and change things in the app for you, with the tools the app offers: "add this recipe", "level my character up".
+Connect <span class="app-name">a web app you use</span> to Claude, ChatGPT or another AI app, and your AI can read and change things in it for you, with the tools the app offers: "add this recipe", "level my character up".
 
 It works through a **relay**, a small server of your own on a free Cloudflare account. You set it up once, on a computer. After that, one relay serves every app that supports Tabwire, on every device, phones included. There's no Tabwire company in between, and nobody else can use your relay.
 
@@ -20,7 +20,7 @@ It works through a **relay**, a small server of your own on a free Cloudflare ac
 - **A computer, once.** A Mac, Windows or Linux computer for the setup. Everything after that also works from a phone or tablet.
 - **Node.js 22.12 or newer.** Get the LTS version from [nodejs.org](https://nodejs.org). To check what you have, run `node --version` in a terminal.
 - **A Cloudflare account.** The free plan is enough, and going over a free limit makes calls fail rather than cost money. If you don't have an account, you can create one during the setup.
-- **An AI app that takes remote MCP servers**, sometimes called connectors. Claude does, on the web, the desktop and its phone apps. [Which others work](https://github.com/marcigo36/tabwire-mcp#works-with).
+- **An AI app that takes remote MCP servers**, sometimes called connectors. Claude does, on the web, the desktop and its phone apps. [Which others work](https://marcigo36.github.io/tabwire-mcp/#works-with).
 
 ## 1. Deploy your relay
 
@@ -35,11 +35,11 @@ npx tabwire-relay deploy
 3. It asks for an **owner passphrase**. Press Enter, and it makes up a strong one that's easy to type on a phone. **Save it in your password manager.** It's the only key to your relay, and it's shown once.
 4. It prints your **relay address**, such as `https://tabwire-relay.you.workers.dev`. Keep it too: you paste it into each app.
 
-A brand-new Cloudflare account first needs a workers.dev subdomain, picked once. If yours has none, the setup says so and links to the page where you choose it. The [`tabwire-relay` guide](https://github.com/marcigo36/tabwire-mcp/tree/HEAD/packages/cli) has the details and the other commands.
+A brand-new Cloudflare account first needs a workers.dev subdomain, picked once. If yours has none, the setup says so and links to the page where you choose it. To see every command, run `npx tabwire-relay --help`.
 
 ## 2. Connect the app
 
-In the app, find its button for connecting your AI. Each app names and places it its own way.
+<span class="app-back">Go back to the app, and open its window for connecting your AI: if an app sent you here, it's the window you came from.</span>
 
 1. Paste your relay address, and press **Continue**.
 2. Press **Connect this browser**. A window from your relay opens: type your passphrase there.
@@ -94,7 +94,7 @@ Only type your passphrase on your relay's own pages, whose address starts with y
 | "This app needs a newer relay" | Run the command the app shows, on your computer. |
 | "Can't reach your relay right now" | Check your internet connection, then press **Try again**. |
 | "Your AI is using this app in another tab or browser" | Press **Use here** to move the connection to this tab. |
-| "Client not allowed" on the sign-in page | Your relay signs in only the AI apps it knows, and programs on your computer. To allow another, see the relay's [settings](https://github.com/marcigo36/tabwire-mcp/tree/HEAD/packages/relay#settings). |
+| "Client not allowed" on the sign-in page | Your relay signs in only the AI apps it knows, and programs on your computer. [Which ones](https://marcigo36.github.io/tabwire-mcp/#works-with). To allow another, find its sign-in (redirect) address in its docs and run `npx wrangler secret put ALLOWED_REDIRECT_URIS --name tabwire-relay`, then paste the address. Several go in one line, separated by commas. |
 | The AI says the app isn't open | Open the app, and check that its connect window says **Connected**. |
 
 Still stuck? [Open an issue](https://github.com/marcigo36/tabwire-mcp/issues).

@@ -35,7 +35,7 @@ npm install @tabwire/page
 ```ts
 import { Tabwire } from "@tabwire/page";
 
-const tabwire = new Tabwire({ app: "recipe-box" });
+const tabwire = new Tabwire({ app: "recipe-box", title: "Recipe Box" });
 
 tabwire.registerTool({
   name: "add_recipe",
