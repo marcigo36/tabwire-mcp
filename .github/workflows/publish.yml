@@ -1,0 +1,48 @@
+name: Publish
+
+# A GitHub release publishes to npm with trusted publishing: npm checks this
+# workflow's identity, so there's no token. The `npm` environment waits for
+# an approval before anything goes out.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # trusted publishing needs npm 11.5 or newer
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+      # Publishes each package whose version isn't on npm yet. The page goes
+      # first, because tabwire-relay pins its exact version.
+      - name: Publish new versions
+        run: |
+          for pkg in packages/page packages/cli; do
+            name=$(node -p "require('./$pkg/package.json').name")
+            version=$(node -p "require('./$pkg/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm"
+            else
+              npm publish --workspace "$pkg"
+            fi
+          done

@@ -390,7 +390,7 @@ Validate the idea on tab-mcp first, without writing any code. Then build the cor
 | M0 · Validate | Try the tab-mcp demos with Claude on iPad. No code written. | An iPad edit works through tab-mcp |
 | M1 · Local core | Page library and relay under `wrangler dev` | Claude Code edits a character end to end |
 | M2 · Own relay | Setup script, OAuth, enrollment, passphrase change | An iPad edit lands in Codex Magica |
-| M3 · Release | npm packages, tutorial (`docs/setup.md`, Dec 7) | A friend sets up a relay from the tutorial alone |
+| M3 · Release | npm packages, tutorial (`docs/setup.md`, Dec 7), publishing from a GitHub release (`publish.yml`: trusted publishing, after an approval, Dec 9) | A friend sets up a relay from the tutorial alone |
 | First after release | Codex Magica adds `@tabwire/page` from npm, like any other package (decided Dec 4) | Codex Magica works with the published package |
 | After release (v2) | Provider-hosted relays · relay picker · MCP Apps view in chat · userscript for other sites | — |
 
