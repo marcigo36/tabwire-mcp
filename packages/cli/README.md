@@ -16,7 +16,8 @@ New to Tabwire? The [setup guide](https://marcigo36.github.io/tabwire-mcp/setup)
 | --- | --- |
 | `npx tabwire-relay deploy` | Deploys your relay, or updates it to this version |
 | `npx tabwire-relay dev` | Runs a relay on this computer, for local agents and app development |
-| `npx tabwire-relay passphrase` | Changes the owner passphrase and signs out everyone |
+| `npx tabwire-relay code` | Prints a code that works instead of your passphrase for 15 minutes |
+| `npx tabwire-relay passphrase` | Changes the owner passphrase and signs out everyone, ending any codes |
 | `npx tabwire-relay remove` | Deletes the relay and everything it stores |
 
 | Option | |
@@ -33,7 +34,7 @@ New to Tabwire? The [setup guide](https://marcigo36.github.io/tabwire-mcp/setup)
   ✓ Cloudflare account Your Account
   ? Choose a passphrase (or press Enter to generate a strong one):
   ✓ Storage for AI sign-ins tabwire-relay-oauth
-  ✓ Deploying relay version 1
+  ✓ Deploying relay version 2
   ✓ Relay is online
 
   Your relay address
@@ -41,15 +42,30 @@ New to Tabwire? The [setup guide](https://marcigo36.github.io/tabwire-mcp/setup)
 ```
 
 1. Logs in to Cloudflare through Wrangler if needed, in your browser.
-2. On the first run, asks for an **owner passphrase** of at least 10 characters. Press Enter and it generates one, easy to type on a phone, and shows it once. Save it in your password manager.
+2. On the first run, asks for an **owner passphrase** of at least 10 characters. Press Enter and it generates one, easy to type on a phone, and shows it once. Save it in your password manager. If you lose it, `code` gets you in without it.
 3. Finds or creates the storage for AI sign-ins.
 4. Deploys the relay and waits until it answers.
 
-Running it again is safe: it updates the code and keeps your passphrase, connected browsers and AI sign-ins. To update to the newest relay, run `npx tabwire-relay@latest deploy`. An app tells you when it needs a newer relay.
+Running it again is safe: it updates the relay and keeps your passphrase, connected browsers and AI sign-ins. To update to the newest relay, run `npx tabwire-relay@latest deploy`. An app tells you when it needs a newer relay.
+
+## code
+
+```
+  ◆ Tabwire relay · code tabwire-relay
+
+  ✓ Cloudflare account Your Account
+  ✓ Code saved on your relay
+
+  Code
+  k7qd-m2xp
+  Works instead of your passphrase for 15 minutes, as often as you need.
+```
+
+For when you've lost the passphrase. On your relay's page, tick **I lost my passphrase** under the passphrase field and enter the code. It works for connecting browsers and for signing in AI apps, as often as you need for 15 minutes, so one code covers setting up a new app. Your Cloudflare login is the proof that it's you, and nobody is signed out. Only a hash of the code goes to your relay's storage, which forgets it after 15 minutes. A new passphrase ends the code at once, and so does updating the relay. It needs a relay from version 2 on: if the relay's page has no **I lost my passphrase**, update it with `npx tabwire-relay@latest deploy`, then make a new code.
 
 ## passphrase
 
-Changes the owner passphrase. This **signs out everyone**: every connected browser and every AI connection has to connect again with the new passphrase. Use it whenever you think the passphrase got out.
+Changes the owner passphrase. This **signs out everyone**: every connected browser and every AI connection has to connect again with the new passphrase, and codes from `code` stop working. Use it whenever you think the passphrase got out.
 
 ## dev
 

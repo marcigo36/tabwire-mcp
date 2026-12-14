@@ -39,7 +39,7 @@ describe("relay info and discovery", () => {
   it("reports its version with open CORS", async () => {
     const res = await fetch(`${base}/v1/info`);
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
-    expect(await res.json()).toEqual({ name: "tabwire-relay", relayVersion: 1, protocols: [1] });
+    expect(await res.json()).toEqual({ name: "tabwire-relay", relayVersion: 2, protocols: [1] });
   });
 
   it("challenges MCP requests without a token, pointing at the app's metadata", async () => {

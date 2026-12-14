@@ -49,6 +49,12 @@ export function rememberRelay(relay: DeployedRelay): void {
   write({ ...data, relays: { ...data.relays, [relay.name]: relay } });
 }
 
+/** A relay this computer deployed, if it remembers one of that name in that account. */
+export function knownRelay(name: string, accountId: string): DeployedRelay | undefined {
+  const relay = read().relays?.[name];
+  return relay?.accountId === accountId ? relay : undefined;
+}
+
 export function forgetRelay(name: string): void {
   const data = read();
   const relays = { ...data.relays };

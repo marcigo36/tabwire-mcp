@@ -8,12 +8,12 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import { secretsEqual } from "./crypto";
 import { ownerOf, passphraseStamp, type Env, type GrantProps } from "./env";
-import { passphraseRefusal, MAX_PASSPHRASE_CHARS } from "./owner";
-import { escapeHtml, htmlPage, messagePage } from "./html";
+import { checkOwnerKey, missingKey, ownerKeyFrom, ownerRefusal, refusedField } from "./owner";
+import { codeField, escapeHtml, htmlPage, messagePage } from "./html";
 import { formActionSource, hostOf, redirectTarget, type RedirectTarget } from "./redirects";
 import { handleMcp } from "./mcp";
 
-/** The one scope: use this app's tools. Requested first by clients, granted by the passphrase. */
+/** The one scope: use this app's tools. Requested first by clients, granted by the passphrase or a code. */
 export const SCOPE = "tools";
 
 export interface Tenant {
@@ -95,14 +95,15 @@ export function tenantFor(origin: string, app: string): Tenant {
 }
 
 /**
- * `GET|POST /s/<app>/authorize`: the consent page, gated by the owner passphrase.
+ * `GET|POST /s/<app>/authorize`: the consent page, gated by the owner passphrase
+ * or a code from the CLI.
  *
- * Nothing is stored until the passphrase is right. Showing the page writes no
- * consent record: anyone can load it, and every KV write counts against the
- * free plan's daily 1,000. The form posts back to the same URL, so the POST
- * re-reads the request from the query, checks the passphrase, and only then
- * completes the authorization. The passphrase also stands in for a CSRF token:
- * a forged POST can't know it.
+ * Nothing is stored until the passphrase or code is right. Showing the page
+ * writes no consent record: anyone can load it, and every KV write counts
+ * against the free plan's daily 1,000. The form posts back to the same URL, so
+ * the POST re-reads the request from the query, checks the passphrase or code,
+ * and only then completes the authorization. They also stand in for a CSRF
+ * token: a forged POST can't know them.
  */
 export async function handleAuthorize(request: Request, env: Env, app: string, tenant: Tenant): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") {
@@ -115,7 +116,7 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
     const target = redirectTarget(authRequest.redirectUri, env.ALLOWED_REDIRECT_URIS);
     if (!target) return redirectNotAllowed(authRequest.redirectUri);
 
-    const consentPage = async (error?: string, status = 200) => {
+    const consentPage = async (error?: FieldError, status = 200) => {
       const details = await oauth.describeConsent(authRequest);
       return htmlPage({
         title: `Allow ${details.clientName}?`,
@@ -134,14 +135,16 @@ export async function handleAuthorize(request: Request, env: Env, app: string, t
       return denied.redirectTo ? Response.redirect(denied.redirectTo, 302) : messagePage("Denied", "You denied access. You can close this window.", 200);
     }
 
-    const typed = String(form.get("passphrase") ?? "");
-    const check = typed.length > MAX_PASSPHRASE_CHARS ? ({ ok: false, reason: "wrong" } as const) : await ownerOf(env).checkPassphrase(typed);
+    const lost = form.get("lost") === "yes";
+    const key = ownerKeyFrom(lost, form.get("passphrase"), form.get("code"));
+    if (!key) return consentPage(missingKey(lost), 400);
+    const check = await checkOwnerKey(ownerOf(env), key);
     if (!check.ok) {
-      const { message, status } = passphraseRefusal(check);
+      const { message, status } = ownerRefusal(check);
       // No passphrase set: no answer on the form would help.
       if (check.reason === "not-configured") return messagePage("Can't authorize", message, status);
       // The same form again, with the reason next to the field, as in the enrollment window.
-      return consentPage(message, status);
+      return consentPage({ message, field: refusedField(key) }, status);
     }
 
     const client = await oauth.lookupClient(authRequest.clientId);
@@ -175,7 +178,14 @@ function redirectNotAllowed(redirectUri: string): Response {
   );
 }
 
-function consentBody(app: string, details: ConsentDescription, target: RedirectTarget, error?: string): string {
+interface FieldError {
+  message: string;
+  field: "passphrase" | "code";
+}
+
+function consentBody(app: string, details: ConsentDescription, target: RedirectTarget, error?: FieldError): string {
+  const passphraseError = error?.field === "passphrase" ? error.message : undefined;
+  const codeError = error?.field === "code" ? error.message : undefined;
   const who = details.clientDomain
     ? `<dd>${escapeHtml(details.clientName)} <span class="muted">(${escapeHtml(details.clientDomain)})</span></dd>`
     : `<dd>${escapeHtml(details.clientName)} <span class="muted">(name not verified)</span></dd>`;
@@ -196,14 +206,14 @@ function consentBody(app: string, details: ConsentDescription, target: RedirectT
 </dl>
 <p class="warn">${warning}</p>
 <form method="post">
-  <div class="field">
+  <div class="field passphrase">
     <label for="passphrase">Owner passphrase</label>
-    <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" required autofocus${error ? ' aria-invalid="true" aria-describedby="error"' : ""}>
-    ${error ? `<p id="error" class="bad" role="alert">${escapeHtml(error)}</p>` : ""}
-  </div>
+    <input id="passphrase" name="passphrase" type="password" autocomplete="current-password"${codeError ? "" : " autofocus"}${passphraseError ? ' aria-invalid="true" aria-describedby="error"' : ""}>
+    ${passphraseError ? `<p id="error" class="bad" role="alert">${escapeHtml(passphraseError)}</p>` : ""}
+  </div>${codeField(codeError ? { checked: true, error: codeError } : {})}
   <div class="actions">
     <button class="primary" name="decision" value="approve">Allow</button>
-    <button name="decision" value="deny" formnovalidate>Deny</button>
+    <button name="decision" value="deny">Deny</button>
   </div>
 </form>`;
 }

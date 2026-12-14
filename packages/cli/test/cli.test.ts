@@ -22,6 +22,7 @@ describe("tabwire-relay", () => {
     const help = run(["--help"]);
     expect(await help.exited).toBe(0);
     expect(help.output()).toContain("deploy");
+    expect(help.output()).toContain("Print a code that works instead of your passphrase for 15 minutes");
 
     const unknown = run(["frobnicate"]);
     expect(await unknown.exited).toBe(1);
@@ -44,6 +45,9 @@ describe("tabwire-relay", () => {
       const { devPassphrase } = JSON.parse(readFileSync(join(home, "relays.json"), "utf8")) as { devPassphrase: string };
       expect(dev.output()).toContain(devPassphrase);
       expect(await (await fetch(`${base}/v1/info`)).json()).toMatchObject({ name: "tabwire-relay" });
+      // Deploys carry the binding that codes from `code` are tied to.
+      const bundle = JSON.parse(readFileSync(resolve(import.meta.dirname, "../relay/settings.json"), "utf8")) as { settings: Record<string, unknown> };
+      expect(bundle.settings.version_metadata).toEqual({ binding: "CF_VERSION_METADATA" });
 
       const enroll = (passphrase: string) =>
         fetch(`${base}/enroll`, {

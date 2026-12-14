@@ -1,14 +1,15 @@
 import { LOOPBACK_HOSTS, isRecord, isValidAppId } from "@tabwire/page/protocol";
 import { hubFor, ownerOf, type Env } from "./env";
-import { escapeHtml, htmlPage, messagePage, newNonce, scriptJson } from "./html";
-import { passphraseRefusal, MAX_PASSPHRASE_CHARS } from "./owner";
+import { codeField, escapeHtml, htmlPage, messagePage, newNonce, scriptJson } from "./html";
+import { checkOwnerKey, missingKey, ownerKeyFrom, ownerRefusal, refusedField } from "./owner";
 
 /**
  * Browser enrollment (spec: "Enrolling a browser"). The page opens
  * `GET /enroll?app=…` in a popup; the popup learns the page's origin from a
  * postMessage handshake, where the browser vouches for `event.origin`; the
- * owner types the passphrase; the token goes back by postMessage to exactly
- * that origin, and the relay only accepts it on sockets whose `Origin` matches.
+ * owner types the passphrase, or a code from the CLI; the token goes back by
+ * postMessage to exactly that origin, and the relay only accepts it on sockets
+ * whose `Origin` matches.
  */
 export async function handleEnroll(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -32,17 +33,17 @@ function enrollPage(app: string): Response {
 <p id="insecure" class="warn" hidden>This page doesn't use HTTPS. Continue only if it runs on your own computer.</p>
 <p id="no-opener" class="bad" hidden>Open this window from the app's Connect button.</p>
 <form id="form">
-  <div class="field">
+  <div class="field passphrase">
     <label for="passphrase">Owner passphrase</label>
-    <input id="passphrase" type="password" autocomplete="current-password" aria-describedby="origin" required disabled>
+    <input id="passphrase" type="password" autocomplete="current-password" aria-describedby="origin" disabled>
     <p id="error" class="bad" role="alert" hidden></p>
-  </div>
+  </div>${codeField({ disabled: true })}
   <div class="actions">
     <button id="connect" class="primary" type="submit" disabled>Connect</button>
     <button id="cancel" type="button">Cancel</button>
   </div>
 </form>
-<p class="footnote">Only enter your passphrase if you recognise the site next to Asked by.</p>`;
+<p class="footnote">Only enter your passphrase or a code if you recognise the site next to Asked by.</p>`;
 
   const script = `
 const app = ${scriptJson(app)};
@@ -51,7 +52,30 @@ const $ = (id) => document.getElementById(id);
 const opener = window.opener;
 let origin = null;
 
-function fail(message) { $("error").textContent = message; $("error").hidden = false; }
+// An error the relay didn't tie to a field (it didn't answer, say) goes under the field that's showing.
+// Setting the box from here fires no change event, so the error stays.
+function fail(message, field = $("lost").checked ? "code" : "passphrase") {
+  const code = field === "code";
+  $("lost").checked = code;
+  const error = $(code ? "code-error" : "error");
+  error.textContent = message;
+  error.hidden = false;
+  const input = $(code ? "code" : "passphrase");
+  input.setAttribute("aria-invalid", "true");
+  input.setAttribute("aria-describedby", described[input.id] + " " + error.id);
+  input.focus();
+}
+// What each field is described by when there's no error.
+const described = { passphrase: "origin", code: "code-help" };
+function clearErrors() {
+  for (const id of ["error", "code-error"]) $(id).hidden = true;
+  for (const id of ["passphrase", "code"]) {
+    $(id).removeAttribute("aria-invalid");
+    $(id).setAttribute("aria-describedby", described[id]);
+  }
+}
+// Focus stays on the box, so Space can untick it again.
+$("lost").addEventListener("change", clearErrors);
 
 if (!opener) {
   $("no-opener").hidden = false;
@@ -66,8 +90,11 @@ if (!opener) {
     const u = new URL(origin);
     if (u.protocol !== "https:" && !loopback.includes(u.hostname)) $("insecure").hidden = false;
     $("passphrase").disabled = false;
+    $("lost").disabled = false;
+    $("code").disabled = false;
     $("connect").disabled = false;
-    $("passphrase").focus();
+    // A browser may bring the box back ticked after a reload.
+    $($("lost").checked ? "code" : "passphrase").focus();
   });
   opener.postMessage({ type: "tabwire:enroll-ready" }, "*");
 }
@@ -80,16 +107,21 @@ $("cancel").addEventListener("click", () => {
 $("form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!origin) return;
+  clearErrors();
+  // The box decides what's sent: the passphrase field is hidden while it's ticked.
+  const useCode = $("lost").checked;
+  const code = $("code").value.trim();
+  const passphrase = $("passphrase").value;
+  if (useCode ? !code : !passphrase) return fail(useCode ? "Enter the code." : "Enter your passphrase.", useCode ? "code" : "passphrase");
   $("connect").disabled = true;
-  $("error").hidden = true;
   try {
     const response = await fetch("/enroll", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ app, origin, passphrase: $("passphrase").value }),
+      body: JSON.stringify(useCode ? { app, origin, lost: true, code } : { app, origin, passphrase }),
     });
     const data = await response.json();
-    if (!response.ok) { fail(data.error || "Something went wrong."); $("connect").disabled = false; return; }
+    if (!response.ok) { fail(data.error || "Something went wrong.", data.field); $("connect").disabled = false; return; }
     opener.postMessage({ type: "tabwire:enrolled", app, token: data.token }, origin);
     $("mark").classList.add("on");
     $("content").innerHTML = '<div><h1>Connected</h1><p class="lead">You can close this window.</p></div>';
@@ -113,15 +145,20 @@ async function enrollSubmit(request: Request, env: Env, url: URL): Promise<Respo
     return jsonError("Expected JSON", 400);
   }
   if (!isRecord(body)) return jsonError("Expected JSON", 400);
-  const { app, origin, passphrase } = body;
+  const { app, origin } = body;
   if (typeof app !== "string" || !isValidAppId(app)) return jsonError("Invalid app id", 400);
   if (typeof origin !== "string" || !isWebOrigin(origin)) return jsonError("Invalid page origin", 400);
-  if (typeof passphrase !== "string" || !passphrase) return jsonError("Enter the passphrase", 400);
+  const lost = body.lost === true;
+  const key = ownerKeyFrom(lost, body.passphrase, body.code);
+  if (!key) {
+    const { message, field } = missingKey(lost);
+    return jsonError(message, 400, field);
+  }
 
-  const check = passphrase.length > MAX_PASSPHRASE_CHARS ? ({ ok: false, reason: "wrong" } as const) : await ownerOf(env).checkPassphrase(passphrase);
+  const check = await checkOwnerKey(ownerOf(env), key);
   if (!check.ok) {
-    const { message, status } = passphraseRefusal(check);
-    return jsonError(message, status);
+    const { message, status } = ownerRefusal(check);
+    return jsonError(message, status, refusedField(key));
   }
 
   const token = await hubFor(env, app).enroll(origin);
@@ -138,6 +175,7 @@ export function isWebOrigin(value: string): boolean {
   }
 }
 
-function jsonError(error: string, status: number): Response {
-  return Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
+/** `field` names the input the error is about: "passphrase" or "code". */
+function jsonError(error: string, status: number, field?: "passphrase" | "code"): Response {
+  return Response.json(field ? { error, field } : { error }, { status, headers: { "Cache-Control": "no-store" } });
 }

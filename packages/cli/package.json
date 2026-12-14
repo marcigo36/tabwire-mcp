@@ -1,6 +1,6 @@
 {
   "name": "tabwire-relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deploy and manage your own Tabwire relay: the bridge between AI agents and your web apps",
   "type": "module",
   "license": "MIT",

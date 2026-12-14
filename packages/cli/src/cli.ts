@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { CONFIG_DIR, devPassphrase, forgetRelay, generatePassphrase, rememberRelay } from "./store.js";
+import { CODE_MINUTES, codeKey, generateCode } from "./code.js";
+import { CONFIG_DIR, devPassphrase, forgetRelay, generatePassphrase, knownRelay, rememberRelay } from "./store.js";
 import { UserError, accent, ask, askSecret, bold, choose, confirm, cyan, detail, dim, fail, interactive, log, ok, step, title, warn } from "./ui.js";
 import { parseJsonOutput, plain, spawnWrangler, stopProcess, wrangler, wranglerOk } from "./wrangler.js";
 
@@ -16,6 +17,8 @@ const BUNDLE = JSON.parse(readFileSync(join(RELAY_DIR, "settings.json"), "utf8")
 const DEFAULT_NAME = "tabwire-relay";
 const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const MIN_PASSPHRASE = 10;
+/** The first relay version that takes codes from `tabwire-relay code`. */
+const CODES_SINCE = 2;
 /** Wrangler's own minimum. */
 const MIN_NODE = "22.12.0";
 
@@ -29,6 +32,7 @@ const HELP = `
   ${bold("Commands")}
     ${cyan("deploy")}        Deploy your relay, or update it to this version
     ${cyan("dev")}           Run a relay on this computer, for local agents and app development
+    ${cyan("code")}          Print a code that works instead of your passphrase for ${CODE_MINUTES} minutes
     ${cyan("passphrase")}    Change the owner passphrase. Signs out every browser and AI connection.
     ${cyan("remove")}        Delete the relay and everything it stores
 
@@ -87,6 +91,8 @@ async function main(argv: string[]): Promise<void> {
       return deploy(flags);
     case "dev":
       return dev(flags);
+    case "code":
+      return makeCode(flags);
     case "passphrase":
       return changePassphrase(flags);
     case "remove":
@@ -211,7 +217,11 @@ async function deploy(flags: Flags): Promise<void> {
     rmSync(secretsFile, { force: true });
     // Show a generated passphrase the moment it's live, before anything else can fail or be interrupted.
     if (newPassphrase?.generated) {
-      showPassphrase("Owner passphrase", newPassphrase.value, "Save it in your password manager now. It isn't stored anywhere you can read it back.");
+      showPassphrase(
+        "Owner passphrase",
+        newPassphrase.value,
+        `Save it in your password manager now. It isn't stored anywhere you can read it back.\n  If you lose it, npx tabwire-relay code${relayFlags(flags, account.id)} gets you in without it.`,
+      );
     }
     const url = /https:\/\/[^\s]+\.workers\.dev/.exec(output)?.[0];
     if (!url) throw new UserError("Deployed, but Wrangler didn't print the relay's address.", output.trim());
@@ -237,12 +247,20 @@ async function deploy(flags: Flags): Promise<void> {
     log(`  3. The app shows its MCP address. Add it to your AI app: in Claude, open`);
     log(`     Settings › Connectors › Add custom connector; elsewhere, add a remote MCP server.`);
     log();
-    log(`  ${dim("Update later with")} npx tabwire-relay@latest deploy${flags.name === DEFAULT_NAME ? "" : ` --name ${flags.name}`}${flags.account ? ` --account ${flags.account}` : ""}`);
+    log(`  ${dim("Update later with")} npx tabwire-relay@latest deploy${relayFlags(flags, account.id)}`);
     log();
   } finally {
     for (const signal of signals) process.off(signal, interrupted);
     removeDir();
   }
+}
+
+/**
+ * The flags that pick this relay, for commands we suggest. The account as its id,
+ * which pastes into any shell, where a name given with spaces wouldn't.
+ */
+function relayFlags(flags: Flags, accountId: string): string {
+  return `${flags.name === DEFAULT_NAME ? "" : ` --name ${flags.name}`}${flags.account ? ` --account ${accountId}` : ""}`;
 }
 
 function notARelay(name: string, accountName: string): UserError {
@@ -275,7 +293,9 @@ async function changePassphrase(flags: Flags): Promise<void> {
 
   log();
   log(`  A new passphrase ${bold("signs out everyone")}: every connected browser and every AI`);
-  log(`  connection. Each connects again with the new passphrase.`);
+  log(`  connection. Each connects again with the new passphrase. Codes stop working too.`);
+  log();
+  log(`  ${dim(`Only lost it? npx tabwire-relay code${relayFlags(flags, account.id)} gets you in without it, and signs nobody out.`)}`);
   log();
   if (interactive && !(await confirm("Change the passphrase?"))) return log(`\n  Nothing changed.\n`);
   const passphrase = await choosePassphrase();
@@ -292,6 +312,97 @@ async function changePassphrase(flags: Flags): Promise<void> {
   log();
   log(`  Done. Connect your browsers and AI apps again with the new passphrase.`);
   log();
+}
+
+/**
+ * A code that works in place of the passphrase for a while, for an owner who
+ * lost it. The Cloudflare login is the proof, as for a new passphrase, but
+ * nobody is signed out. Only the code's hash goes to the relay's KV, which
+ * forgets it after CODE_MINUTES. It's tied to the live Worker version, so a new
+ * passphrase ends it (see packages/relay/src/code.ts).
+ */
+async function makeCode(flags: Flags): Promise<void> {
+  title(`code ${dim(flags.name)}`);
+  const account = await cloudflareAccount(flags.account);
+  const run = { accountId: account.id };
+  const secrets = await workerSecrets(flags.name, run);
+  if (!secrets) throw new UserError(`There's no relay called "${flags.name}" in ${account.name}. Run npx tabwire-relay deploy first, or pass the relay's --name.`);
+  if (!secrets.includes("OWNER_PASSPHRASE")) throw notARelay(flags.name, account.name);
+  const kvTitle = `${flags.name}-oauth`;
+  const kvId = await findNamespace(kvTitle, run);
+  if (!kvId) throw new UserError(`The relay's storage ${kvTitle} is missing.`, `Run npx tabwire-relay deploy${relayFlags(flags, account.id)} to set it up again.`);
+
+  // The address is known only on the computer that deployed the relay. There, an old relay is caught
+  // before it's handed a code it can't take.
+  let url: string | undefined;
+  try {
+    url = knownRelay(flags.name, account.id)?.url;
+  } catch {
+    // A broken relays.json only costs the version check; the code works without it.
+  }
+  const version = url ? await relayVersion(url) : undefined;
+  if (version !== undefined && version < CODES_SINCE) {
+    throw new UserError(
+      "Your relay doesn't take codes yet.",
+      `Update it first. That keeps your passphrase and every connection:\n  npx tabwire-relay@latest deploy${relayFlags(flags, account.id)}\nThen run this again.`,
+    );
+  }
+
+  const code = generateCode();
+  await step(
+    "Saving a code on your relay",
+    async () => {
+      // The code is tied to the version that's live now: a new passphrase or an update ends it.
+      const live = await liveVersion(flags, account);
+      await wranglerOk(
+        ["kv", "key", "put", codeKey(code, live), new Date().toISOString(), "--namespace-id", kvId, "--ttl", String(CODE_MINUTES * 60), "--remote"],
+        run,
+        "Cloudflare didn't accept the code.",
+      );
+    },
+    () => "Code saved on your relay",
+  );
+
+  log();
+  log(`  ${bold("Code")}`);
+  log(`  ${accent(code)}`);
+  log(`  ${dim(`Works instead of your passphrase for ${CODE_MINUTES} minutes, as often as you need.`)}`);
+  log();
+  log(`  On your relay's page, tick ${bold("I lost my passphrase")} under the passphrase and enter it.`);
+  if (url) log(`  ${dim("Your relay address is")} ${url}`);
+  // Not checked: an old relay has no field for it, which is the sign to update.
+  // An update ends this code, hence "again".
+  if (version === undefined) log(`  ${dim(`No "I lost my passphrase" there? Update the relay with npx tabwire-relay@latest deploy${relayFlags(flags, account.id)}, then run this again.`)}`);
+  log();
+  log(`  ${dim(`To set a new passphrase instead: npx tabwire-relay passphrase${relayFlags(flags, account.id)}. That signs everyone out and ends this code.`)}`);
+  log();
+}
+
+/**
+ * The id of the relay's Worker version that's serving, which the relay checks
+ * codes against. While a gradual deployment splits traffic between two versions,
+ * a code tied to either would fail on the other, so there's no code until it ends.
+ */
+async function liveVersion(flags: Flags, account: { id: string }): Promise<string> {
+  const run = { accountId: account.id };
+  const result = await wranglerOk(["deployments", "status", "--name", flags.name, "--json"], run, "Couldn't check which version of the relay is live.");
+  let versions: unknown;
+  try {
+    versions = parseJsonOutput<{ versions?: unknown }>(result.stdout).versions;
+  } catch {
+    // Not JSON: handled below.
+  }
+  if (!Array.isArray(versions)) throw new UserError("Couldn't read which version of the relay is live from Wrangler.", result.stdout.trim());
+  const live = (versions as { version_id?: unknown; percentage?: unknown }[]).filter((v) => typeof v?.percentage === "number" && v.percentage > 0);
+  if (live.length > 1) {
+    throw new UserError(
+      "Your relay is part-way through a gradual deployment.",
+      `Finish it first, so one version serves everything:\n  npx tabwire-relay deploy${relayFlags(flags, account.id)}\nThen run this again.`,
+    );
+  }
+  const id = live[0]?.version_id;
+  if (typeof id !== "string" || !id) throw new UserError("Couldn't read which version of the relay is live from Wrangler.", result.stdout.trim());
+  return id;
 }
 
 async function remove(flags: Flags): Promise<void> {
@@ -565,6 +676,17 @@ async function portIsFree(port: number): Promise<boolean> {
     if (!free) return false;
   }
   return true;
+}
+
+/** The relay's version from /v1/info, or undefined if it doesn't answer as a relay. */
+async function relayVersion(url: string): Promise<number | undefined> {
+  try {
+    const res = await fetch(`${url}/v1/info`, { signal: AbortSignal.timeout(10_000) });
+    const info = (await res.json()) as { name?: string; relayVersion?: unknown };
+    return res.ok && info.name === "tabwire-relay" && typeof info.relayVersion === "number" ? info.relayVersion : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function waitForRelay(url: string): Promise<boolean> {

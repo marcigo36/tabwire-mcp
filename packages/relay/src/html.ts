@@ -1,3 +1,5 @@
+import { CODE_MINUTES } from "./code";
+
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
@@ -45,7 +47,17 @@ const STYLE = `
   form { display: flex; flex-direction: column; gap: 20px; }
   .field { display: flex; flex-direction: column; gap: 8px; }
   label { font-size: 13px; font-weight: 600; }
-  input[type=password] { width: 100%; height: 48px; padding: 0 14px; font: inherit; border-radius: 12px; border: 1px solid transparent; background: var(--well); color: var(--fg); }
+  input[type=password], input[type=text] { width: 100%; height: 48px; padding: 0 14px; font: inherit; border-radius: 12px; border: 1px solid transparent; background: var(--well); color: var(--fg); }
+  input.code { font: 17px ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .08em; }
+  code { font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 6px; background: var(--well); white-space: nowrap; }
+  .lost { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .lost input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .lost input[type=checkbox]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .lost label[for=lost] { color: var(--muted); font-size: 14px; font-weight: 400; cursor: pointer; }
+  .lost label[for=lost]:hover { color: var(--fg); }
+  .lost .field { flex-basis: 100%; margin-top: 4px; }
+  #lost:not(:checked) ~ .field { display: none; }
+  form:has(#lost:checked) .passphrase { display: none; }
   input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   .actions { display: flex; flex-direction: column; gap: 8px; }
   button { font: inherit; font-weight: 600; height: 46px; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
@@ -94,6 +106,38 @@ export function htmlPage({ title, body, nonce, script, status = 200, headers = n
 <body><main>${MARK}<div id="content">${body}</div></main>${script && nonce ? `<script nonce="${nonce}">${script}</script>` : ""}</body>
 </html>`;
   return new Response(html, { status, headers });
+}
+
+export interface CodeFieldOptions {
+  /** Ticked, for example when the code was refused. */
+  checked?: boolean;
+  /** A refusal to show under the field. */
+  error?: string;
+  /** Disabled until the enroll page knows who's asking. */
+  disabled?: boolean;
+}
+
+/**
+ * The way in for an owner who lost the passphrase: a code from the CLI, in a
+ * field of its own. In the passphrase field, a password manager would offer to
+ * save the code as the new passphrase. Ticking "I lost my passphrase" shows the
+ * code's field and hides the passphrase's (the one with class "passphrase"),
+ * without a script, so the page asks for one thing at a time. The box is sent
+ * with the form (`lost=yes`) and decides which of the two is checked: a field
+ * CSS hides is still sent, so which one is filled in can't decide.
+ */
+export function codeField({ checked = false, error, disabled = false }: CodeFieldOptions = {}): string {
+  return `
+<div class="lost">
+  <input type="checkbox" id="lost" name="lost" value="yes"${checked ? " checked" : ""}${disabled ? " disabled" : ""}>
+  <label for="lost">I lost my passphrase</label>
+  <div class="field">
+    <p class="small" id="code-help">On a computer, run <code>npx tabwire-relay code</code> and enter the code it shows. It works instead of the passphrase for ${CODE_MINUTES} minutes.</p>
+    <label for="code">Code</label>
+    <input id="code" name="code" class="code" type="text" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" placeholder="xxxx-xxxx"${error ? ' aria-invalid="true" aria-describedby="code-help code-error" autofocus' : ' aria-describedby="code-help"'}${disabled ? " disabled" : ""}>
+    <p id="code-error" class="bad" role="alert"${error ? "" : " hidden"}>${error ? escapeHtml(error) : ""}</p>
+  </div>
+</div>`;
 }
 
 export function newNonce(): string {

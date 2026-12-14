@@ -76,7 +76,8 @@ Only type your passphrase on your relay's own pages, whose address starts with y
 | To | Do this |
 | --- | --- |
 | Update the relay | `npx tabwire-relay@latest deploy`. An app that needs a newer relay tells you so, and shows the command. |
-| Change the passphrase, or reset a forgotten one | `npx tabwire-relay passphrase`. It needs only your Cloudflare login, not the old passphrase. It signs out every browser and AI app, which then connect again with the new one. |
+| Connect without your passphrase, if you've lost it | `npx tabwire-relay code`. It prints a code that works instead of the passphrase for 15 minutes, and signs nobody out. On your relay's page, tick **I lost my passphrase** and enter it. |
+| Change the passphrase | `npx tabwire-relay passphrase`. It needs only your Cloudflare login, not the old passphrase. It signs out every browser and AI app, which then connect again with the new one, and ends any codes. |
 | Disconnect one browser | The app's connect window › **Forget this browser** |
 | Disconnect one AI app | Remove the connector in the AI app |
 | Delete the relay | `npx tabwire-relay remove`. Your apps and their data aren't touched. |
@@ -89,7 +90,8 @@ Only type your passphrase on your relay's own pages, whose address starts with y
 | --- | --- |
 | "Couldn't reach a relay at that address" | Check that you pasted the whole address, starting with `https://`. A brand-new relay can take a minute to start answering. |
 | "Your browser blocked the window" | Allow pop-ups for the app's site, then press **Connect this browser** again. |
-| "Too many wrong passphrases" | After ten wrong tries in 15 minutes, the relay waits a while. Try again after the time it shows. |
+| "Too many wrong tries" | After ten wrong passphrases or codes in 15 minutes, the relay waits a while. Try again after the time it shows. |
+| "That code isn't right" | Codes last 15 minutes, and end early when the passphrase changes or the relay is updated. Run `npx tabwire-relay code` again for a new one. |
 | "Your relay no longer knows this browser" | The passphrase was changed, or the browser forgotten. Connect it again with the current passphrase. |
 | "This app needs a newer relay" | Run the command the app shows, on your computer. |
 | "Can't reach your relay right now" | Check your internet connection, then press **Try again**. |

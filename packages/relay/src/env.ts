@@ -1,12 +1,14 @@
 import type { CallMethod, CallToolResult, CallingClient, Catalog, JsonObject } from "@tabwire/page/protocol";
 import { keyedHash } from "./crypto";
 import type { AppHub, Answer, CallKeys } from "./hub";
-import type { Owner, PassphraseCheck } from "./owner";
+import type { Owner, OwnerCheck, OwnerKey } from "./owner";
 
 export interface Env {
   APP_HUB: DurableObjectNamespace<AppHub>;
   OWNER: DurableObjectNamespace<Owner>;
   OAUTH_KV: KVNamespace;
+  /** The Worker version that's running. Codes from `tabwire-relay code` are tied to it. */
+  CF_VERSION_METADATA: WorkerVersionMetadata;
   /**
    * The one key to this relay: enrolls browsers and signs in AI clients. A Worker
    * secret. Every enrollment and client grant is bound to it, so changing it
@@ -50,7 +52,7 @@ function requirePassphrase(env: Env): string {
 }
 
 /** Changes only when the Worker code changes. Pages state the minimum they need. */
-export const RELAY_VERSION = 1;
+export const RELAY_VERSION = 2;
 
 /**
  * The RPC surface of an app's hub. Declared by hand: deriving it from the
@@ -67,7 +69,7 @@ export interface HubStub {
 }
 
 export interface OwnerStub {
-  checkPassphrase(input: string): Promise<PassphraseCheck>;
+  checkOwner(key: OwnerKey): Promise<OwnerCheck>;
   claimAssertion(key: string): Promise<boolean>;
 }
 

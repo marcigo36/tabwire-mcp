@@ -26,7 +26,7 @@ Three choices keep the code small:
 **Non-goals (v1)**
 
 - A shared public relay, an app registry and a dashboard.
-- A Deploy to Cloudflare button, and a fully browser-based installer.
+- A Deploy to Cloudflare button, and a fully browser-based installer (checked again Dec 11, see "Ideas set aside"). A Cloudflare sign-in could later replace the passphrase, see "Possible later" under Milestones.
 - Sites without the library, mirroring tools into WebMCP, and browser extensions.
 - Pairing through an app's own sign-in (OIDC). The owner passphrase is the only key.
 - Storing or syncing app data, and clicking or reading the DOM.
@@ -219,7 +219,7 @@ Each app's connector shows that app's own tools. The relay serves them through S
 
 ## Enrolling browsers and authorizing Claude
 
-Nobody needs an account with the Tabwire project. A personal relay has one owner, and the owner passphrase chosen during setup is the only key: it enrolls each browser and authorizes each Claude connector.
+Nobody needs an account with the Tabwire project. A personal relay has one owner, and the owner passphrase chosen during setup is the only key: it enrolls each browser and authorizes each Claude connector. An owner who lost it can get in with a code from the CLI instead (below).
 
 **Enrolling a browser**, once per app and browser
 
@@ -234,7 +234,9 @@ Nobody needs an account with the Tabwire project. A personal relay has one owner
 3. Claude starts the OAuth sign-in. The relay's authorize page shows the app, the client and where access goes, warns that a link from someone else could connect their account, and asks for the owner passphrase. Showing it stores nothing: the form posts back to the same address, the passphrase is checked first, and only then is the request read again and the authorization completed (review, Dec 4: an earlier version wrote a consent record to KV on every page view, which anyone could repeat, and listed the app's enrolled origins to anyone).
 4. workers-oauth-provider issues a token tied to the app, not to a page, so it reaches the app's tabs on every enrolled device.
 
-**Passphrase lockout.** Ten wrong passphrases within 15 minutes, on the enroll or the authorize page, lock both for the rest of that window. The count is global, not per IP: someone who knows the relay address can keep the owner from connecting new browsers or signing in new clients, but everything already connected keeps working. Kept that way for simplicity (review, Dec 4).
+**A lost passphrase** (decided Dec 11, after the owner lost theirs while adding a second app). `npx tabwire-relay code` prints a code such as `k7qd-m2xp` that works in place of the passphrase on the enroll and authorize pages for 15 minutes, as often as needed, so one code covers connecting a browser and then an AI app. The Cloudflare login is the proof, as for `passphrase`, but nobody is signed out. The CLI writes the code only as a SHA-256 to the relay's KV namespace (`tabwire-code:<hash>`, through Wrangler, with a 15-minute TTL, so KV forgets it), and the `Owner` checks typed codes against KV within the same lockout as the passphrase, holding other requests back while KV answers (`blockConcurrencyWhile`), so a burst of guesses can't slip past the count. Codes have two groups of four from the passphrase's alphabet, about 40 bits, against at most ten guesses per 15 minutes; case, spaces and the dash don't matter. Both pages keep the code in a field of its own, shown by ticking "I lost my passphrase", which also hides the passphrase field (CSS only, so the authorize page stays script-free): in the passphrase field, a password manager would offer to save the code as the new passphrase. The box is sent with the form and decides which key is checked, whatever the other field holds: a password manager may fill an old passphrase in beside a code, and a field CSS hides is still sent (Dec 12 review: a first version used `<details>`, whose closed state isn't sent, so a code typed before switching back beat the right passphrase). A checkbox with one fixed label also reads the same to a screen reader in both states. The passphrase stays: it works without a computer, and changing it is what signs everyone out, codes included (decided Dec 12): the hash covers the id of the Worker version that's live with the code (the CLI reads it with `wrangler deployments status`, the `Owner` from its `version_metadata` binding). Changing a secret deploys a new version, so codes end at the moment the old passphrase does, however the passphrase was changed, with no KV deletes, whose propagation lags. Updating the relay ends codes too, and there's no code during a gradual deployment. The version id stays private (decided Dec 14, after a review): with it public, anyone able to write to the relay's KV could store a code of their own, and anyone able to read KV could find a live code by trying all 31⁸ within its 15 minutes. Without it, KV access alone gives no way in; reading the version id takes access to the Worker. The tests start the relay with a known id in its place. Relays take codes from version 2; on the computer that deployed it, `code` checks the relay's version first.
+
+**Passphrase lockout.** Ten wrong passphrases or codes within 15 minutes, on the enroll or the authorize page, lock both for the rest of that window. A code that can't be one (the wrong length, or a letter no code has) is refused without counting, so typos while reading a code off a terminal don't use up tries (Dec 14 review). The count is global, not per IP: someone who knows the relay address can keep the owner from connecting new browsers or signing in new clients, but everything already connected keeps working. Kept that way for simplicity (review, Dec 4).
 
 **Free-plan quotas.** The relay address isn't secret, and a few public endpoints cost something. KV is the tightest: the free plan allows 1,000 writes a day, and sign-ins and token refreshes need them. There's no client registration (below), which would need no passphrase and write to KV. The relay also keeps no KV copy of client metadata documents (`clientIdMetadataDocumentFallback: false`), which anyone could otherwise trigger. Client assertions (signed JWTs some clients sign in with) each need a replay record, which anyone could mint; the relay keeps those in the `Owner` Durable Object instead of KV, and checks and records each in one indexed step (review, Dec 4: an unindexed first version let a few thousand requests use up the account's daily Durable Object reads). Access tokens last 24 hours instead of one, so refreshes cost fewer writes; changing the passphrase still cuts access at once. Floods that use up a whole daily quota stop the relay for everyone until the next UTC day: 100,000 requests, or a few tens of thousands of token requests, each of which costs KV reads. That's the free plan's nature, and it never costs money (review, Dec 4).
 
@@ -288,10 +290,11 @@ A relay is one Worker with two Durable Object classes (`AppHub`, one per app, an
 | --- | --- |
 | `npx tabwire-relay deploy` | Deploys the relay, or updates it to the CLI's version |
 | `npx tabwire-relay dev` | Runs a relay on this computer (see local mode) |
+| `npx tabwire-relay code` | Prints a code that works instead of the passphrase for 15 minutes, signing nobody out |
 | `npx tabwire-relay passphrase` | Changes the owner passphrase, signing out every browser and Claude connection |
 | `npx tabwire-relay remove` | Deletes the Worker and its KV namespace, after the user types the Worker's name |
 
-`deploy`, `passphrase` and `remove` take `--name` (default `tabwire-relay`) and `--account` (or `CLOUDFLARE_ACCOUNT_ID`) for logins with several Cloudflare accounts. `dev` takes `--port`. The CLI needs Node.js 22.12, as Wrangler does.
+`deploy`, `code`, `passphrase` and `remove` take `--name` (default `tabwire-relay`) and `--account` (or `CLOUDFLARE_ACCOUNT_ID`) for logins with several Cloudflare accounts. `dev` takes `--port`. The CLI needs Node.js 22.12, as Wrangler does.
 
 **What deploy does**
 
@@ -370,7 +373,7 @@ These notes are for whoever implements the spec, so the first commits land in th
 
 **What the relay stores**
 
-- KV: OAuth grants and tokens, managed by workers-oauth-provider. Client metadata documents aren't stored.
+- KV: OAuth grants and tokens, managed by workers-oauth-provider. Client metadata documents aren't stored. Codes from `tabwire-relay code`, as hashes, for 15 minutes.
 - Durable Object SQLite: the cached tool list, the page title, and the keyed hashes and origins of enrollments (`AppHub`); failed passphrase attempts and client-assertion replay records (`Owner`). Calls in progress live only in memory.
 - A Worker secret (`OWNER_PASSPHRASE`): the owner passphrase.
 - Nothing else. Tool arguments and results are never stored.
@@ -392,7 +395,7 @@ Validate the idea on tab-mcp first, without writing any code. Then build the cor
 | M2 · Own relay | Setup script, OAuth, enrollment, passphrase change | An iPad edit lands in Codex Magica |
 | M3 · Release | npm packages, tutorial (`docs/setup.md`, Dec 7), publishing from a GitHub release (`publish.yml`: trusted publishing, after an approval, Dec 9) | A friend sets up a relay from the tutorial alone |
 | First after release | Codex Magica adds `@tabwire/page` from npm, like any other package (decided Dec 4) | Codex Magica works with the published package |
-| After release (v2) | Provider-hosted relays · relay picker · MCP Apps view in chat · userscript for other sites | — |
+| After release (v2) | Provider-hosted relays · relay picker · MCP Apps view in chat · userscript for other sites · Cloudflare sign-in instead of the passphrase | — |
 
 There are no dates yet. Each milestone starts when the previous gate passes.
 
@@ -415,6 +418,49 @@ There are no dates yet. Each milestone starts when the previous gate passes.
 - [ ] Would other apps add Tabwire as an opt-in, and would any host a relay for their users?
 - [ ] Names. The repository is `marcigo36/tabwire-mcp` (decided Dec 7). `@tabwire/page` and `tabwire-relay` were unclaimed on npm on Dec 7, but the `tabwire` npm organization must be created before the first publish. A domain such as tabwire.dev and a trademark check are still open.
 
+**Possible later: Cloudflare sign-in instead of the passphrase** (researched Dec 11, not planned yet)
+
+The owner proves who they are by signing in to Cloudflare, the account the relay already runs on, instead of typing a passphrase. Nothing else changes: setup still runs `npx tabwire-relay deploy`.
+
+1. `deploy` records the owner's Cloudflare user id in the relay.
+2. Where the relay asks for the passphrase today (enrolling a browser, the consent page for an AI app), it sends the owner to Cloudflare's sign-in with PKCE, keeping the verifier and a nonce itself.
+3. Back on the relay, the owner confirms with a click. The relay exchanges the code at Cloudflare's token endpoint from the Worker (server to server, so CORS doesn't matter) and checks the identity token's signature, audience, nonce, and that its `sub` is the owner.
+
+This replaces the passphrase model; it doesn't add a second one. The passphrase, its lockout and the passphrase stamps on grants go away. Brute force becomes Cloudflare's problem, and the trust boundary gets simpler: whoever controls the Cloudflare account could always redeploy the relay anyway. It also fits provider-hosted relays: there, the app's backend signs the identity token instead of Cloudflare, so a relay that checks "a signed token from a configured issuer, for an allowed `sub`" serves both, with one security model.
+
+What Cloudflare offers (Dec 11):
+
+- Since June 3, 2026, any account, Free included, can create OAuth clients, in the dashboard or through the API with the OAuth Clients Write permission ([changelog](https://developers.cloudflare.com/changelog/post/2026-06-03-public-oauth-clients/), [creating a client](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/)). Public clients use PKCE with S256 and no secret. Only the authorization code flow.
+- It's a standard OpenID Connect provider (probed Dec 11): discovery at `https://dash.cloudflare.com/.well-known/openid-configuration`, keys at `/.well-known/jwks.json`, RS256 identity tokens, the `openid` scope, and `sub` as the only claim. Identity tokens can be checked with WebCrypto, no dependency.
+- A client is private at first: only members of the account that owns it can authorize it. Making it public is permanent and needs a TXT record (`cloudflare_oauth_client_publisher=…`) on the domain of the client's URL, which `marcigo36.github.io` can't have.
+- Users pick which accounts to grant on the consent screen and can revoke later ([authorizing an application](https://developers.cloudflare.com/fundamentals/oauth/authorizing-an-application/)).
+
+**Pitfalls**
+
+- **Which OAuth client.** Two shapes, both with a cost:
+  - One public client for every relay. It needs a domain of the project's own, and its redirect URI must be fixed, so a static page on the project's site forwards the code to the relay it came from. That page can't use the code, because only the relay holds the PKCE verifier. But every relay then depends on the project's Cloudflare account and domain: if either lapses or the client is disabled, no relay can enroll a browser or sign in an AI app.
+  - A private client per relay, created by `deploy` in the user's own account, with the relay itself as the redirect URI. There's no project domain, no forwarding page and nothing shared. But Wrangler's login can't create OAuth clients (its scopes don't include it, checked in Wrangler 4.171), so the first deploy would need one more permission: a pre-filled API token link, or a few clicks in the dashboard. `remove` would delete the client too.
+- **At least one API scope.** A client must ask for at least one Cloudflare API permission, so the consent screen asks for account access just to sign in, and makes the owner pick an account. The relay should ask for the smallest read scope and revoke the access token as soon as it has read the identity token.
+- **Cloudflare's pages cut the popup's link to the app.** `dash.cloudflare.com` sends `Cross-Origin-Opener-Policy: same-origin` (seen Dec 11 on its error, home and sign-up pages, though on bot-check responses). When the enroll popup passes through it, `window.opener` is gone for good, even after the popup comes back to the relay, so the relay can't `postMessage` the enrollment token back to the page. The handshake must change: the relay learns the page's origin before the popup leaves, and the page fetches the result with a secret of its own for that flow, the request's `Origin` vouched by the browser.
+- **Silent approval.** With a live Cloudflare session and an earlier consent, the trip to Cloudflare can finish with no clicks. Today, typing the passphrase is what stops a link from someone else. The relay's own confirm page (the app, the origin or client, the warning) must always need a click, and never complete just because a sign-in came back.
+- **Learning the owner's id.** Whether the Cloudflare API's user id (`GET /user`, which Wrangler's token can read) equals the OIDC `sub` is unknown. If not, `deploy` opens a claim link with a one-time code and the owner signs in once. Never "first sign-in wins": with a public client, anyone with a Cloudflare account could claim a fresh relay.
+- **Accounts with several members.** A private client lets any member of the account sign in, so the check is always `sub`, never membership. Sharing a relay with a second person, which a passphrase allowed by telling them, would need a list of owners.
+- **Sign-in friction on an iPad.** Claude's app runs the AI sign-in in its own browser sheet, which may not share Safari's cookies. Each new AI app sign-in could then mean a full Cloudflare login (password and an emailed code or a second factor) instead of an autofilled passphrase. Browsers enroll once each, so that part matters less.
+- **Local mode and tests.** `tabwire-relay dev` on localhost needs a localhost redirect URI that Cloudflare accepts and a network connection, so it doesn't work offline. The tests can't log in to Cloudflare, so the issuer must be configurable and the tests run a fake one, which is also what provider mode needs.
+- **Signing everyone out.** `npx tabwire-relay passphrase` goes away. Its replacement is a new stamp on the relay, from a CLI command behind Wrangler's login, as today.
+- **A recovery path.** If Cloudflare's sign-in is down or changes, nothing already connected stops, but nothing new can connect. `npx tabwire-relay code` (Dec 11), behind Wrangler's login, already covers that and the forks' case, and can stay as it is.
+- **A young feature.** Self-managed clients are six months old (Dec 11). The OpenID setup is standard, but the scope list, consent screen and token lifetimes may still change.
+
+**Spike first.** Half a day with a private client on the owner's own account, no domain needed:
+
+- [ ] Can a client ask for `openid` alone, and if not, which is the smallest scope?
+- [ ] Does the identity token's `sub` equal the API's user id, and does it carry the nonce?
+- [ ] Does Cloudflare accept `http://localhost` redirect URIs?
+- [ ] Does the enroll popup lose `window.opener` in Chrome and Safari?
+- [ ] Does Cloudflare ask for consent again on a second sign-in, and do `prompt=login` and `max_age` work?
+- [ ] Does Claude's iPad app share the Safari session during a connector sign-in?
+- [ ] Can an API token with OAuth Clients Write create a private client from the CLI?
+
 **Ideas set aside**
 
 These were considered and don't look good now. They aren't planned for a later version; they're recorded so they aren't researched again from scratch.
@@ -428,6 +474,11 @@ These were considered and don't look good now. They aren't planned for a later v
   - Every call to a paused page becomes a notification, and Focus modes can hide them.
 
   Worth reopening only if link elicitation doesn't work in Claude's iPad app and the 90 s wait still misses calls in everyday use.
+
+- **A one-window installer (Dec 11).** The idea: the connect dialog opens a window where the user signs in to Cloudflare, or signs up, and the relay is deployed and connected with no terminal. Set aside because:
+  - A browser can't deploy by itself: `api.cloudflare.com` sends no CORS headers (probed Dec 11: `OPTIONS` got 400, a `GET` with an `Origin` got 403 without `Access-Control-Allow-Origin`). It would need an installer server run by the project, holding each user's Cloudflare access for the deploy, which breaks "the project runs no servers" and is worth attacking.
+  - The Deploy to Cloudflare button doesn't fit: it clones the repo into the user's GitHub or GitLab account and builds it there, needs the Worker's folder self-contained with its own dependencies, has the user type secrets into Cloudflare's form, can't send the user back or prefill anything, and leaves updates to syncing the clone ([docs](https://developers.cloudflare.com/workers/platform/deploy-buttons/)).
+  - It does nothing for provider-hosted relays, whose users deploy nothing. They are the other way to skip setup.
 
 ## Sources
 

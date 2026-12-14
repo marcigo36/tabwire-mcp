@@ -149,7 +149,7 @@ Run `/mcp` in Claude Code to sign in, and ask it to use your app. Hosted AI apps
 
 ## Security
 
-- **One key per user.** A relay's owner passphrase is the only key to it, needed to connect a browser and to sign an AI app in. Ten wrong tries within 15 minutes lock it for a while, and changing it signs everyone out at once.
+- **One key per user.** A relay's owner passphrase is the only key to it, needed to connect a browser and to sign an AI app in. An owner who lost it gets a 15-minute code from the CLI, which needs their Cloudflare login. Ten wrong tries within 15 minutes lock both for a while, and changing the passphrase signs everyone out at once.
 - **Bound to your site.** A browser's connection is tied to your app's origin, which the browser itself reports. A copied token is useless on another site.
 - **Known clients only.** A sign-in can only go to the AI apps [above](#works-with), to programs on the user's computer, or to addresses the relay owner adds. A stranger's look-alike client gets nothing, even if the user types their passphrase.
 - **Checked arguments.** The relay checks every call's arguments against your tool's schema before your code sees them.

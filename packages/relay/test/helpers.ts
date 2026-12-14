@@ -5,13 +5,20 @@ import type { CallMessage, Catalog, JsonObject, RelayMessage, ToolSpec, WelcomeM
 
 export const PAGE_ORIGIN = "http://localhost:5173";
 
-export async function enroll(base: string, app: string, passphrase: string, origin = PAGE_ORIGIN) {
+/** The passphrase, or a code from `tabwire-relay code`, sent with "I lost my passphrase" ticked as the pages do. */
+export type OwnerKey = string | { code: string };
+/** For the enroll window's JSON. */
+const keyJson = (key: OwnerKey) => (typeof key === "string" ? { passphrase: key } : { lost: true, code: key.code });
+/** For the sign-in page's form. */
+const keyFields = (key: OwnerKey): Record<string, string> => (typeof key === "string" ? { passphrase: key } : { lost: "yes", code: key.code });
+
+export async function enroll(base: string, app: string, key: OwnerKey, origin = PAGE_ORIGIN) {
   const res = await fetch(`${base}/enroll`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: base },
-    body: JSON.stringify({ app, origin, passphrase }),
+    body: JSON.stringify({ app, origin, ...keyJson(key) }),
   });
-  return { status: res.status, body: (await res.json()) as { token?: string; error?: string } };
+  return { status: res.status, body: (await res.json()) as { token?: string; error?: string; field?: string } };
 }
 
 export interface FakePage {
@@ -155,14 +162,14 @@ export async function openConsent(base: string, app: string, redirectUri = LOCAL
   return { page, html, authUrl, clientId, verifier, resource, redirectUri };
 }
 
-/** Walks the whole authorization-code flow the way Claude Code would, typing the passphrase. Returns the token response. */
-export async function signIn(base: string, app: string, passphrase: string, callback = LOCAL_CALLBACK) {
+/** Walks the whole authorization-code flow the way Claude Code would, typing the passphrase or a code. Returns the token response. */
+export async function signIn(base: string, app: string, key: OwnerKey, callback = LOCAL_CALLBACK) {
   const { authUrl, clientId, verifier, resource, redirectUri } = await openConsent(base, app, callback);
   const submit = await fetch(authUrl, {
     method: "POST",
     redirect: "manual",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: base },
-    body: new URLSearchParams({ decision: "approve", passphrase }).toString(),
+    body: new URLSearchParams({ decision: "approve", ...keyFields(key) }).toString(),
   });
   const location = submit.headers.get("Location");
   if (submit.status !== 302 || !location) throw new Error(`consent submit: ${submit.status} ${await submit.text()}`);
@@ -179,6 +186,6 @@ export async function signIn(base: string, app: string, passphrase: string, call
 }
 
 /** Signs in and returns just the access token. */
-export async function authorize(base: string, app: string, passphrase: string, callback = LOCAL_CALLBACK) {
-  return (await signIn(base, app, passphrase, callback)).access_token;
+export async function authorize(base: string, app: string, key: OwnerKey, callback = LOCAL_CALLBACK) {
+  return (await signIn(base, app, key, callback)).access_token;
 }
